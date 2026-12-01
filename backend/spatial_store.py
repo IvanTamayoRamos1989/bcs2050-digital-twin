@@ -644,10 +644,19 @@ class SpatialIndexManager:
             default=None,
         )
 
+        h3_info: dict[str, Any] | None = None
+        try:
+            from backend.h3_engine import inspect_point_h3
+
+            h3_info = inspect_point_h3(lon, lat)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("H3 point inspection skipped cleanly: %s", exc)
+
         return {
             "coordinates": {"lon": round(lon, 5), "lat": round(lat, 5)},
             "building": building_info,
             "ageb": ageb_info,
+            "h3": h3_info,
             "zoning": zoning_info,
             "aquifer": aquifer_info,
             "tandeo_lapaz": tandeo_info,

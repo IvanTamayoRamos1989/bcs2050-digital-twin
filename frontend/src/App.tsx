@@ -31,6 +31,7 @@ import type {
   CorridorPreset,
   EngineMode,
   GoalGapResponse,
+  H3ResolutionMode,
   InspectResponse,
   LayerVisibility,
   LiveTelemetrySummary,
@@ -46,8 +47,9 @@ import type {
 } from "./types/twin";
 
 const INITIAL_LAYERS: LayerVisibility = {
+  h3Grid: true,
   buildings3d: true,
-  agebs: true,
+  agebs: false,
   zoning: false,
   aquifers: false,
   tandeo: false,
@@ -122,6 +124,11 @@ export const App: React.FC = () => {
   const [layers, setLayers] = useState<LayerVisibility>(INITIAL_LAYERS);
   const [extrusionScale, setExtrusionScale] = useState<number>(1.0);
   const [agebs3dMode, setAgebs3dMode] = useState<boolean>(false);
+  const [h3Resolution, setH3Resolution] = useState<H3ResolutionMode>("auto");
+  const [h3Extruded, setH3Extruded] = useState<boolean>(true);
+  const [activeH3Resolution, setActiveH3Resolution] = useState<number>(6);
+  const [h3Stats, setH3Stats] = useState<{ count: number; hexAreaKm2: number; hexEdgeKm: number } | null>(null);
+  const [selectedH3Index, setSelectedH3Index] = useState<string | null>(null);
   const [terrain3dEnabled, setTerrain3dEnabled] = useState<boolean>(true);
   const [terrainExaggeration, setTerrainExaggeration] = useState<number>(1.5);
 
@@ -461,6 +468,9 @@ export const App: React.FC = () => {
       if (action.active_challenge) setActiveChallenge(action.active_challenge);
       if (action.active_metric) setActiveMetric(action.active_metric);
       if (typeof action.agebs_3d_mode === "boolean") setAgebs3dMode(action.agebs_3d_mode);
+      if (typeof action.h3_resolution === "number" && [5, 6, 7, 8, 9].includes(action.h3_resolution)) {
+        setH3Resolution(action.h3_resolution as H3ResolutionMode);
+      }
       if (typeof action.terrain_3d_enabled === "boolean") setTerrain3dEnabled(action.terrain_3d_enabled);
       if (typeof action.terrain_exaggeration === "number") setTerrainExaggeration(action.terrain_exaggeration);
       if (action.basemap_mode) setBasemapMode(action.basemap_mode);
@@ -634,6 +644,18 @@ export const App: React.FC = () => {
               onMapClickForPin={handleMapClickForPin}
               onCancelPinPlacement={() => setPinPlacementMode(false)}
               selectedAgebId={selectedAgebId}
+              h3Resolution={h3Resolution}
+              h3Extruded={h3Extruded}
+              selectedH3Index={selectedH3Index}
+              onSelectH3Index={setSelectedH3Index}
+              onH3MetaChange={(meta) => {
+                setActiveH3Resolution(meta.resolution);
+                setH3Stats({
+                  count: meta.count,
+                  hexAreaKm2: meta.hexAreaKm2,
+                  hexEdgeKm: meta.hexEdgeKm,
+                });
+              }}
               tours={tours}
               activeTourId={activeTourId}
               onStartTour={handleStartTour}
@@ -808,6 +830,12 @@ export const App: React.FC = () => {
           onTerrainExaggerationChange={setTerrainExaggeration}
           agebs3dMode={agebs3dMode}
           onToggleAgebs3d={() => setAgebs3dMode((v) => !v)}
+          h3Resolution={h3Resolution}
+          onH3ResolutionChange={setH3Resolution}
+          h3Extruded={h3Extruded}
+          onToggleH3Extruded={() => setH3Extruded((v) => !v)}
+          activeH3Resolution={activeH3Resolution}
+          h3Stats={h3Stats}
         />
 
         {/* Floating Right Panel: Citizen Plain-Language Scorecard vs 4-Phase Technical Simulator */}
@@ -833,7 +861,10 @@ export const App: React.FC = () => {
             scopeId={scopeId}
             overview={overview}
             inspection={inspection}
-            onClearInspection={() => setInspection(null)}
+            onClearInspection={() => {
+              setInspection(null);
+              setSelectedH3Index(null);
+            }}
             goalTargets={goalTargets}
             onGoalTargetChange={(k, v) => setGoalTargets((prev) => ({ ...prev, [k]: v }))}
             goalGap={goalGap}

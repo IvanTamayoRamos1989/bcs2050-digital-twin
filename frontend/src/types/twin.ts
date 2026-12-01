@@ -240,10 +240,67 @@ export interface ZoningParcelRecord {
   polygon: [number, number][];
 }
 
+export interface H3CellRecord {
+  h3_index: string;
+  resolution: number;
+  lon: number;
+  lat: number;
+  area_km2: number;
+  mun_code: string;
+  city_name: string;
+  dominant_ageb?: string | null;
+  buildings_count: number;
+  total_footprint_m2: number;
+  total_gfa_m2: number;
+  built_density_pct: number;
+  avg_height_m: number;
+  max_height_m: number;
+  avg_elev_m: number;
+  solar_mw: number;
+  surge_exposed_count: number;
+  surge_exposed_pct: number;
+  population_2025: number;
+  infill_homes_potential: number;
+  city_science_index: number;
+  city15_score: number;
+  fractality_score: number;
+  harmony_score: number;
+  landuse_entropy_score: number;
+  carrying_resilience_score: number;
+  density_hab_ha_2025: number;
+  irs_score_2025_eic_calibrated: number;
+}
+
+export type H3ResolutionMode = "auto" | 5 | 6 | 7 | 8 | 9;
+
+export interface H3GridResponse {
+  index_engine: string;
+  resolution: number;
+  hex_avg_area_km2: number;
+  hex_avg_edge_km: number;
+  count: number;
+  total_buildings: number;
+  total_solar_mw: number;
+  cells: H3CellRecord[];
+}
+
+export interface H3InspectInfo {
+  h3_res5: string;
+  h3_res6: string;
+  h3_res7: string;
+  h3_res8: string;
+  h3_res9: string;
+  cell_res8: H3CellRecord;
+  ring1_avg_csi: number | null;
+  ring1_buildings_count: number;
+  ring1_neighbors_count: number;
+}
+
 export interface InspectResponse {
   coordinates: { lon: number; lat: number };
   building: Record<string, unknown> | null;
   ageb: Record<string, unknown> | null;
+  h3?: H3InspectInfo | null;
   zoning: Record<string, unknown> | null;
   terrain_elevation_m?: number | null;
   aquifer: Record<string, unknown> | null;
@@ -430,6 +487,7 @@ export interface ChatMapAction {
   active_metric?: AgebMetricKey | null;
   active_challenge?: ChallengeId | null;
   agebs_3d_mode?: boolean | null;
+  h3_resolution?: number | null;
   terrain_3d_enabled?: boolean | null;
   terrain_exaggeration?: number | null;
   basemap_mode?: BasemapMode | null;
@@ -629,6 +687,7 @@ export interface SensorThingsCollectionResponse {
 }
 
 export interface LayerVisibility {
+  h3Grid: boolean;
   buildings3d: boolean;
   agebs: boolean;
   zoning: boolean;

@@ -414,6 +414,34 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   </div>
                 )}
 
+                {inspection.h3 && (
+                  <div className="rounded-xl bg-[#5856D6]/10 border border-[#5856D6]/25 p-2.5 text-[11px] space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#5856D6]">Uber H3 Spatial Cell</span>
+                      <span className="font-mono-num rounded-full bg-[#5856D6]/15 px-2 py-0.5 text-[10px] font-semibold text-[#5856D6]">
+                        R8 · {inspection.h3.h3_res8}
+                      </span>
+                    </div>
+                    <p className="font-mono-num text-[10px] text-[var(--hig-ink-2)]">
+                      R7: {inspection.h3.h3_res7} · R6: {inspection.h3.h3_res6}
+                    </p>
+                    <p className="font-mono-num text-[10.5px] text-[var(--hig-ink)]">
+                      {isEn ? "Buildings" : "Edificios"}: {fmtNumber(inspection.h3.cell_res8.buildings_count, language)} ·{" "}
+                      {isEn ? "Density" : "Densidad"}: {inspection.h3.cell_res8.built_density_pct}% · Solar:{" "}
+                      {inspection.h3.cell_res8.solar_mw} MW
+                    </p>
+                    <p className="font-mono-num text-[10px] text-[var(--hig-ink-2)]">
+                      CSI: {inspection.h3.cell_res8.city_science_index}
+                      {inspection.h3.ring1_avg_csi != null
+                        ? ` · k=1 Neighbors Avg CSI: ${inspection.h3.ring1_avg_csi} (${fmtNumber(
+                            inspection.h3.ring1_buildings_count,
+                            language,
+                          )} bldgs)`
+                        : ""}
+                    </p>
+                  </div>
+                )}
+
                 {inspection.zoning && (() => {
                   const z = humanizeZoning(inspection.zoning.category, inspection.zoning.land_use_code, isEn);
                   return (

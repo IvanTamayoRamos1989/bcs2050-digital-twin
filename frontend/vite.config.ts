@@ -38,7 +38,8 @@ export default defineConfig({
             id.includes("node_modules/@deck.gl") ||
             id.includes("node_modules/@luma.gl") ||
             id.includes("node_modules/@loaders.gl") ||
-            id.includes("node_modules/@math.gl")
+            id.includes("node_modules/@math.gl") ||
+            id.includes("node_modules/h3-js")
           ) {
             return "vendor-deckgl";
           }

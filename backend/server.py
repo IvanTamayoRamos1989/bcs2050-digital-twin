@@ -38,6 +38,7 @@ from backend.metadata_catalog import (
 )
 from backend.ogc_api import router as ogc_router
 from backend.ai_strategist import answer_strategist_chat_grounded
+from backend.h3_engine import get_h3_cell_detail, get_h3_grid
 from backend.participation import (
     create_citizen_pin,
     get_governance_summary,
@@ -237,6 +238,38 @@ def twin_zoning(
 ) -> dict[str, Any]:
     items = SPATIAL_STORE.query_zoning(minx=minx, miny=miny, maxx=maxx, maxy=maxy, limit=limit)
     return {"count": len(items), "parcels": items}
+
+
+@app.get("/api/twin/h3/grid")
+def twin_h3_grid(
+    resolution: int = Query(default=7, ge=5, le=9),
+    minx: float | None = Query(default=None, ge=-116.5, le=-108.5),
+    miny: float | None = Query(default=None, ge=22.0, le=28.8),
+    maxx: float | None = Query(default=None, ge=-116.5, le=-108.5),
+    maxy: float | None = Query(default=None, ge=22.0, le=28.8),
+    mun_code: str | None = Query(default=None),
+    limit: int = Query(default=5000, ge=10, le=10000),
+) -> dict[str, Any]:
+    try:
+        return get_h3_grid(
+            resolution=resolution,
+            minx=minx,
+            miny=miny,
+            maxx=maxx,
+            maxy=maxy,
+            mun_code=mun_code,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/twin/h3/cell/{h3_index}")
+def twin_h3_cell(h3_index: str) -> dict[str, Any]:
+    try:
+        return get_h3_cell_detail(h3_index)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/twin/inspect")

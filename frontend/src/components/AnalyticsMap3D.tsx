@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { MapboxOverlay } from "@deck.gl/mapbox";
-import { Tile3DLayer } from "@deck.gl/geo-layers";
+import { H3HexagonLayer, Tile3DLayer } from "@deck.gl/geo-layers";
 import { ArcLayer, GeoJsonLayer, IconLayer, LineLayer, PolygonLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
 import { Box, Building2, ChevronUp, Compass, Film, Layers, LocateFixed, Mountain, Sparkles, Square, X } from "lucide-react";
 import { TwinAPI } from "../api/client";
@@ -18,6 +18,8 @@ import type {
   ChatMapAction,
   CitizenPin,
   CorridorArc,
+  H3CellRecord,
+  H3ResolutionMode,
   LayerVisibility,
   LiveTelemetrySummary,
   SensorThingRecord,
@@ -59,6 +61,11 @@ interface Props {
   onMapClickForPin?: (lon: number, lat: number) => void;
   onCancelPinPlacement?: () => void;
   selectedAgebId: string | null;
+  h3Resolution?: H3ResolutionMode;
+  h3Extruded?: boolean;
+  selectedH3Index?: string | null;
+  onSelectH3Index?: (idx: string | null) => void;
+  onH3MetaChange?: (meta: { resolution: number; count: number; hexAreaKm2: number; hexEdgeKm: number }) => void;
   tours?: AerialTour[];
   activeTourId?: string | null;
   onStartTour?: (tourId: string) => void;
@@ -358,6 +365,11 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   onMapClickForPin,
   onCancelPinPlacement,
   selectedAgebId,
+  h3Resolution = "auto",
+  h3Extruded = true,
+  selectedH3Index = null,
+  onSelectH3Index,
+  onH3MetaChange,
   tours,
   activeTourId,
   onStartTour,
@@ -383,10 +395,13 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   const overlayRef = useRef<MapboxOverlay | null>(null);
   const abortBldgRef = useRef<AbortController | null>(null);
   const abortZoneRef = useRef<AbortController | null>(null);
+  const abortH3Ref = useRef<AbortController | null>(null);
   const activeTourRef = useRef<string | null>(activeTourId ?? null);
   const onStopTourRef = useRef(onStopTour);
   const onViewportChangeRef = useRef(onViewportChange);
   const onInspectLocationRef = useRef(onInspectLocation);
+  const onSelectH3IndexRef = useRef(onSelectH3Index);
+  const onH3MetaChangeRef = useRef(onH3MetaChange);
   const phaseRef = useRef<AretianPhase>(phase);
   const terrainActiveRef = useRef<boolean>(terrain3dEnabled && terrainExaggeration > 0);
   const tilesetErrorRef = useRef<boolean>(false);
@@ -416,6 +431,14 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   useEffect(() => {
     onInspectLocationRef.current = onInspectLocation;
   }, [onInspectLocation]);
+
+  useEffect(() => {
+    onSelectH3IndexRef.current = onSelectH3Index;
+  }, [onSelectH3Index]);
+
+  useEffect(() => {
+    onH3MetaChangeRef.current = onH3MetaChange;
+  }, [onH3MetaChange]);
 
   useEffect(() => {
     terrainActiveRef.current = terrain3dEnabled && terrainExaggeration > 0;
@@ -449,6 +472,8 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   }, [phase]);
 
   const [zoom, setZoom] = useState<number>(6.6);
+  const [viewportBbox, setViewportBbox] = useState<[number, number, number, number] | null>(null);
+  const [h3Cells, setH3Cells] = useState<H3CellRecord[]>([]);
   const [liveElevationM, setLiveElevationM] = useState<number | null>(null);
   const [styleVersion, setStyleVersion] = useState<number>(0);
   const [buildings, setBuildings] = useState<BuildingRecord[]>([]);
@@ -477,6 +502,18 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       cancelled = true;
     };
   }, []);
+
+  const resolvedH3Res = useMemo<number>(() => {
+    if (h3Resolution !== "auto") return h3Resolution;
+    if (zoom < 7.8) return 5;
+    if (zoom < 9.6) return 6;
+    if (zoom < 11.4) return 7;
+    if (zoom < 13.6) return 8;
+    return 9;
+  }, [h3Resolution, zoom]);
+
+  const h3BboxKey =
+    resolvedH3Res >= 8 && viewportBbox ? viewportBbox.map((n) => n.toFixed(2)).join(",") : "state";
 
   // Lazy-fetch static GeoJSON layers when enabled
   useEffect(() => {
@@ -529,12 +566,48 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     };
   }, [layers, geoCache]);
 
+  // Fetch Uber H3 hexagonal grid when enabled
+  useEffect(() => {
+    if (!layers.h3Grid) {
+      abortH3Ref.current?.abort();
+      setH3Cells([]);
+      return;
+    }
+    abortH3Ref.current?.abort();
+    const ctrl = new AbortController();
+    abortH3Ref.current = ctrl;
+    const bboxArg = resolvedH3Res >= 8 ? viewportBbox : null;
+    TwinAPI.getH3Grid(
+      {
+        resolution: resolvedH3Res,
+        bbox: bboxArg,
+        limit: resolvedH3Res === 9 ? 3500 : 5000,
+      },
+      ctrl.signal,
+    )
+      .then((res) => {
+        setH3Cells(res.cells || []);
+        onH3MetaChangeRef.current?.({
+          resolution: res.resolution,
+          count: res.count,
+          hexAreaKm2: res.hex_avg_area_km2,
+          hexEdgeKm: res.hex_avg_edge_km,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      ctrl.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layers.h3Grid, resolvedH3Res, h3BboxKey]);
+
   const fetchViewportFeatures = useCallback((map: maplibregl.Map) => {
     const z = map.getZoom();
     const roundedZoom = Number(z.toFixed(1));
     setZoom(roundedZoom);
     const b = map.getBounds();
     const bbox: [number, number, number, number] = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+    setViewportBbox(bbox);
     onViewportChangeRef.current?.(bbox, roundedZoom);
 
     if (z >= 11.8 && (terrainActiveRef.current || phaseRef.current === "scenarios" || tilesetErrorRef.current)) {
@@ -1179,6 +1252,111 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           getLineWidth: 1.2,
           lineWidthUnits: "pixels",
           pickable: false,
+        }),
+      );
+    }
+
+    // 5b. Uber H3 Hierarchical Spatial Hex Grid (Res 5-9)
+    if (layers.h3Grid && h3Cells.length > 0) {
+      const use3DTiles = layers.buildings3d && phase !== "scenarios" && Boolean(tileset3dUrl) && !tilesetError;
+      const buildingsVisible = layers.buildings3d && zoom >= 11.8 && (use3DTiles || buildings.length > 0);
+      const extrudeH3 = h3Extruded && !buildingsVisible;
+      const isCumulativeMetric = activeMetric === "solar_mw" || activeMetric === "infill_homes_potential";
+      const cumulativeScale =
+        !isCumulativeMetric
+          ? 1
+          : resolvedH3Res === 5
+            ? 14
+            : resolvedH3Res === 6
+              ? 4.5
+              : resolvedH3Res === 7
+                ? 2.0
+                : resolvedH3Res === 8
+                  ? 0.9
+                  : 0.45;
+      const elevMultiplier =
+        resolvedH3Res === 5
+          ? 2400
+          : resolvedH3Res === 6
+            ? 1100
+            : resolvedH3Res === 7
+              ? 480
+              : resolvedH3Res === 8
+                ? 180
+                : 75;
+
+      list.push(
+        new H3HexagonLayer<H3CellRecord>({
+          id: "uber-h3-hex-grid",
+          data: h3Cells,
+          highPrecision: true,
+          extruded: extrudeH3,
+          wireframe: false,
+          stroked: true,
+          filled: true,
+          coverage: 0.92,
+          elevationScale: 1,
+          getHexagon: (d) => d.h3_index,
+          getFillColor: (d) => {
+            const rawVal = Number(d[activeMetric] ?? 0);
+            const scaledVal = rawVal / cumulativeScale;
+            const alpha = buildingsVisible ? 55 : extrudeH3 ? 148 : 88;
+            return interpolateMetricColor(scaledVal, metricMeta, alpha, colorblindSafe);
+          },
+          getLineColor: (d) =>
+            d.h3_index === selectedH3Index
+              ? [0, 122, 255, 255]
+              : theme === "light"
+                ? [71, 85, 105, 125]
+                : [203, 213, 225, 115],
+          getLineWidth: (d) => (d.h3_index === selectedH3Index ? 3 : 1),
+          lineWidthMinPixels: 1,
+          getElevation: (d) => {
+            if (!extrudeH3) return 0;
+            const rawVal = Number(d[activeMetric] ?? 0);
+            const scaledVal = rawVal / cumulativeScale;
+            const norm = Math.max(0.06, Math.min(1.0, scaledVal / Math.max(1, metricMeta.maxValue)));
+            return norm * elevMultiplier * extrusionScale;
+          },
+          pickable: true,
+          autoHighlight: true,
+          highlightColor: [88, 86, 214, 150],
+          updateTriggers: {
+            getFillColor: [activeMetric, buildingsVisible, extrudeH3, colorblindSafe, resolvedH3Res],
+            getElevation: [activeMetric, extrusionScale, extrudeH3, resolvedH3Res],
+            getLineColor: [selectedH3Index, theme],
+            getLineWidth: [selectedH3Index],
+          },
+          onHover: ({ x, y, object }) => {
+            if (!object) return setHoverInfo(null);
+            setHoverInfo({
+              x,
+              y,
+              title: `Uber H3 Res ${object.resolution} · ${object.h3_index}`,
+              lines: isEn
+                ? [
+                    `${object.city_name} · ${metricMeta.shortLabelEn}: ${object[activeMetric] ?? 0} ${metricMeta.unit}`,
+                    `3D Bldgs: ${object.buildings_count.toLocaleString()} | Solar: ${object.solar_mw} MW | Surge <6m: ${object.surge_exposed_pct}%`,
+                    `Pop 2025: ${object.population_2025.toLocaleString()} | Area: ${object.area_km2} km²`,
+                  ]
+                : [
+                    `${object.city_name} · ${metricMeta.shortLabel}: ${object[activeMetric] ?? 0} ${metricMeta.unit}`,
+                    `Edificios: ${object.buildings_count.toLocaleString()} | Solar: ${object.solar_mw} MW | Marea <6m: ${object.surge_exposed_pct}%`,
+                    `Pob 2025: ${object.population_2025.toLocaleString()} | Área: ${object.area_km2} km²`,
+                  ],
+            });
+          },
+          onClick: ({ coordinate, object }) => {
+            if (!object) return;
+            lastInspectHandledAtRef.current = Date.now();
+            onSelectH3IndexRef.current?.(object.h3_index);
+            const lon = coordinate?.[0] ?? object.lon;
+            const lat = coordinate?.[1] ?? object.lat;
+            const elev = mapRef.current
+              ? queryRealElevationRef.current(mapRef.current, [lon, lat])
+              : null;
+            onInspectLocationRef.current(lon, lat, null, object.dominant_ageb || null, elev);
+          },
         }),
       );
     }
@@ -2394,16 +2572,20 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     corridorArcs,
     extrusionScale,
     geoCache,
+    h3Cells,
+    h3Extruded,
     isEn,
     layers,
     liveTelemetry,
     pendingPinCoords,
+    resolvedH3Res,
     selectedPoint,
     sensorThings,
     physicsOverlay,
     onInspectLocation,
     phase,
     selectedAgebId,
+    selectedH3Index,
     simulation,
     terrain3dEnabled,
     terrainExaggeration,
@@ -2580,6 +2762,15 @@ export const AnalyticsMap3D: React.FC<Props> = ({
               </button>
             </div>
             <div className="space-y-1 text-[10.5px] text-[var(--hig-ink-2)]">
+              {layers.h3Grid && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#5856D6]" />
+                    <span>{isEn ? `Uber H3 Grid (Res ${resolvedH3Res})` : `Malla Uber H3 (Res ${resolvedH3Res})`}</span>
+                  </span>
+                  <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">{h3Cells.length.toLocaleString()}</span>
+                </div>
+              )}
               {layers.agebs && (
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5">

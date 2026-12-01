@@ -311,3 +311,50 @@ def test_bilingual_english_endpoints_and_non_empty_contradictions() -> None:
     pins = client.get("/api/twin/participation")
     assert pins.status_code == 200
     assert all(p.get("title_en") and p.get("comment_en") for p in pins.json()["pins"] if p.get("seeded_example"))
+
+
+def test_uber_h3_grid_hierarchy_and_inspection() -> None:
+    import h3
+
+    r5 = client.get("/api/twin/h3/grid?resolution=5")
+    r7 = client.get("/api/twin/h3/grid?resolution=7")
+    r8 = client.get("/api/twin/h3/grid?resolution=8")
+    assert r5.status_code == 200 and r7.status_code == 200 and r8.status_code == 200
+
+    d5, d7, d8 = r5.json(), r7.json(), r8.json()
+    assert d5["count"] > 0 and d7["count"] > d5["count"] and d8["count"] >= d7["count"]
+    assert all(h3.is_valid_cell(c["h3_index"]) and h3.get_resolution(c["h3_index"]) == 5 for c in d5["cells"])
+    assert all(h3.is_valid_cell(c["h3_index"]) and h3.get_resolution(c["h3_index"]) == 7 for c in d7["cells"])
+    assert all(h3.is_valid_cell(c["h3_index"]) and h3.get_resolution(c["h3_index"]) == 8 for c in d8["cells"])
+
+    # Hierarchical roll-up conserves total buildings across resolutions 5, 7, and 8
+    assert d5["total_buildings"] == d7["total_buildings"] == d8["total_buildings"] == 396823
+
+    r9 = client.get("/api/twin/h3/grid?resolution=9&minx=-110.35&miny=24.10&maxx=-110.28&maxy=24.18")
+    assert r9.status_code == 200
+    d9 = r9.json()
+    assert d9["resolution"] == 9
+    assert d9["count"] > 0
+    assert all(h3.get_resolution(c["h3_index"]) == 9 for c in d9["cells"])
+
+    top_h8 = d8["cells"][0]["h3_index"]
+    cell_resp = client.get(f"/api/twin/h3/cell/{top_h8}")
+    assert cell_resp.status_code == 200
+    cdata = cell_resp.json()
+    assert cdata["h3_index"] == top_h8
+    assert len(cdata["k_ring_1_ids"]) == 6
+    assert cdata["cell"]["buildings_count"] > 0
+
+    insp = client.post("/api/twin/inspect", json={"lon": -110.3128, "lat": 24.1426})
+    assert insp.status_code == 200
+    idata = insp.json()
+    assert idata["h3"]["h3_res8"]
+    assert idata["h3"]["cell_res8"]["resolution"] == 8
+
+    chat_resp = client.post(
+        "/api/twin/chat",
+        json={"query": "Show me the Uber H3 hexagonal grid in La Paz", "scope_id": "03", "language": "en"},
+    )
+    assert chat_resp.status_code == 200
+    m_act = chat_resp.json().get("map_action") or {}
+    assert "h3Grid" in (m_act.get("layers_to_enable") or [])

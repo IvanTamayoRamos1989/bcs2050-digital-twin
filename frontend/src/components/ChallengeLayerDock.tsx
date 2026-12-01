@@ -7,13 +7,14 @@ import {
   Eye,
   Factory,
   Footprints,
+  Hexagon,
   Mountain,
   RotateCcw,
   Route,
   Search,
   X,
 } from "lucide-react";
-import type { AgebMetricKey, ChallengeId, LayerVisibility, ViewMode } from "../types/twin";
+import type { AgebMetricKey, ChallengeId, H3ResolutionMode, LayerVisibility, ViewMode } from "../types/twin";
 import { METRIC_CATALOG, getMetricGradientCss } from "../utils/colorScales";
 import { IosSwitch } from "./IosSwitch";
 
@@ -39,6 +40,12 @@ interface Props {
   onTerrainExaggerationChange: (v: number) => void;
   agebs3dMode: boolean;
   onToggleAgebs3d: () => void;
+  h3Resolution: H3ResolutionMode;
+  onH3ResolutionChange: (res: H3ResolutionMode) => void;
+  h3Extruded: boolean;
+  onToggleH3Extruded: () => void;
+  activeH3Resolution: number;
+  h3Stats: { count: number; hexAreaKm2: number; hexEdgeKm: number } | null;
 }
 
 const CHALLENGES: {
@@ -118,6 +125,7 @@ const LAYER_GROUPS: LayerGroupDef[] = [
     titleEs: "Urbano Base y 3D",
     defaultOpen: true,
     items: [
+      { key: "h3Grid", labelEs: "Malla Hexagonal Uber H3", labelEn: "Uber H3 Hex Grid", count: "R5–R9", dot: "bg-[#5856D6]" },
       { key: "buildings3d", labelEs: "Edificios 3D Reales", labelEn: "3D Real Buildings", count: "396,823", dot: "bg-[#007AFF]" },
       { key: "topographyContours", labelEs: "Curvas de Nivel (10m/200m)", labelEn: "Elevation Contours (10m/200m)", count: "5,724", dot: "bg-[#A2845E]" },
       { key: "agebs", labelEs: "AGEBs City Science", labelEn: "City Science AGEBs", count: "1,155", dot: "bg-[#30D158]" },
@@ -190,6 +198,7 @@ const LAYER_GROUPS: LayerGroupDef[] = [
 ];
 
 const CITIZEN_LAYER_KEYS: Set<keyof LayerVisibility> = new Set([
+  "h3Grid",
   "buildings3d",
   "tandeo",
   "hazardAtlas",
@@ -211,9 +220,10 @@ const LAYER_PRESETS: {
     labelEn: "Default 3D",
     labelEs: "Base 3D",
     patch: {
+      h3Grid: true,
       buildings3d: true,
       topographyContours: true,
-      agebs: true,
+      agebs: false,
       powerGrid: true,
       corridorArcs: true,
       plannedProjects: true,
@@ -238,6 +248,7 @@ const LAYER_PRESETS: {
       waterNetworkLc: true,
       arroyosRivers: true,
       plannedProjects: true,
+      h3Grid: false,
       agebs: false,
       zoning: false,
     },
@@ -297,6 +308,12 @@ export const ChallengeLayerDock: React.FC<Props> = ({
   onTerrainExaggerationChange,
   agebs3dMode,
   onToggleAgebs3d,
+  h3Resolution,
+  onH3ResolutionChange,
+  h3Extruded,
+  onToggleH3Extruded,
+  activeH3Resolution,
+  h3Stats,
 }) => {
   const isEn = language === "en";
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() =>
@@ -575,6 +592,67 @@ export const ChallengeLayerDock: React.FC<Props> = ({
           )}
         </div>
 
+        {/* Uber H3 Multi-Resolution Spatial Grid Control Card */}
+        <div className="hig-content-group rounded-2xl p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--hig-ink)]">
+              <Hexagon className="h-3.5 w-3.5 text-[#5856D6] shrink-0" aria-hidden="true" />
+              <span>{isEn ? "Uber H3 Spatial Grid" : "Malla Espacial Uber H3"}</span>
+            </span>
+            <IosSwitch
+              checked={layers.h3Grid}
+              onChange={() => onToggleLayer("h3Grid")}
+              ariaLabel={isEn ? "Toggle Uber H3 spatial grid" : "Activar malla espacial Uber H3"}
+              accent="blue"
+            />
+          </div>
+
+          {layers.h3Grid && (
+            <>
+              <div
+                role="group"
+                aria-label={isEn ? "H3 hexagon resolution" : "Resolución hexagonal H3"}
+                className="ios-segmented grid grid-cols-6 gap-0.5"
+              >
+                {(["auto", 5, 6, 7, 8, 9] as H3ResolutionMode[]).map((resOpt) => {
+                  const active = h3Resolution === resOpt;
+                  return (
+                    <button
+                      key={String(resOpt)}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onH3ResolutionChange(resOpt)}
+                      className={`rounded-full py-1 font-mono-num text-[10px] font-semibold transition-all cursor-pointer ${
+                        active
+                          ? "ios-segment-active text-[var(--hig-ink)]"
+                          : "text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)]"
+                      }`}
+                    >
+                      {resOpt === "auto" ? "Auto" : `R${resOpt}`}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                <span className="font-mono-num text-[var(--hig-ink-2)]">
+                  Res {activeH3Resolution}
+                  {h3Stats ? ` · ${h3Stats.hexAreaKm2} km²/hex · ${h3Stats.count.toLocaleString()}` : ""}
+                </span>
+                <label className="flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--hig-ink-2)] cursor-pointer">
+                  <span>{isEn ? "3D Prisms" : "Prismas 3D"}</span>
+                  <IosSwitch
+                    checked={h3Extruded}
+                    onChange={onToggleH3Extruded}
+                    ariaLabel={isEn ? "Extrude 3D H3 hex prisms" : "Extruir prismas H3 3D"}
+                    accent="blue"
+                  />
+                </label>
+              </div>
+            </>
+          )}
+        </div>
+
         {/* Geospatial Layer Presets, Search & Toggles */}
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1">
@@ -638,7 +716,7 @@ export const ChallengeLayerDock: React.FC<Props> = ({
               value={layerQuery}
               onChange={(e) => setLayerQuery(e.target.value)}
               aria-label={isEn ? "Filter layers" : "Filtrar capas"}
-              placeholder={isEn ? "Filter 27 layers..." : "Filtrar 27 capas..."}
+              placeholder={isEn ? "Filter 28 layers..." : "Filtrar 28 capas..."}
               className="w-full bg-transparent text-[11px] text-[var(--hig-ink)] placeholder:text-[var(--hig-ink-3)] focus:outline-none"
             />
             {layerQuery && (

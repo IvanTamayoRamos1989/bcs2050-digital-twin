@@ -45,6 +45,7 @@ const WELCOME_TEXT: Record<"es" | "en", string> = {
 
 const QUICK_PROMPTS: Record<"es" | "en", string[]> = {
   es: [
+    "Muestra la malla hexagonal Uber H3 solar en La Paz",
     "Muéstrame las zonas con estrés hídrico",
     "¿Dónde están las áreas naturales protegidas?",
     "Muestra zonas de riesgo por inundación en Los Cabos",
@@ -52,6 +53,7 @@ const QUICK_PROMPTS: Record<"es" | "en", string[]> = {
     "Muestra el tráfico aéreo y marítimo en vivo",
   ],
   en: [
+    "Show the Uber H3 hexagonal grid of rooftop solar in La Paz",
     "Show me the water stressed areas",
     "Where is the land protected?",
     "Show flood & hurricane risk in Los Cabos",

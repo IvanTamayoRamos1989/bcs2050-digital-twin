@@ -961,7 +961,7 @@ def get_architecture_catalog(language: str = "es") -> dict[str, Any]:
             ],
             "top_opensource_engines": [
                 {"name": "CesiumJS + deck.gl + MapLibre GL", "category": "Dual 3D Web Engine", "status": "ACTIVE IN PORTAL"},
-                {"name": "PostGIS + 3D City Database + H3", "category": "3D Spatial Datastore", "status": "SCHEMA READY / SQLITE R-TREE LIVE"},
+                {"name": "PostGIS + 3D City Database + H3", "category": "3D Spatial Datastore", "status": "LIVE (UBER H3 RES 5–9 + SQLITE R-TREE)"},
                 {"name": "QGIS + UMEP (SOLWEIG)", "category": "Thermal Comfort & Shade", "status": "WORKER PIPELINE"},
                 {"name": "SUMO + AequilibraE + r5py", "category": "15-Min Isochrones & Traffic", "status": "R5PY DIJKSTRA LIVE"},
                 {"name": "SFINCS + HydroMT + CLIMADA", "category": "Cyclone Flood & Surge", "status": "SFINCS WORKER LIVE"},
@@ -1063,7 +1063,7 @@ def get_architecture_catalog(language: str = "es") -> dict[str, Any]:
         ],
         "top_opensource_engines": [
             {"name": "CesiumJS + deck.gl + MapLibre GL", "category": "Visor 3D Web Dual", "status": "ACTIVO EN PORTAL"},
-            {"name": "PostGIS + 3D City Database + H3", "category": "Base Espacial 3D", "status": "ESQUEMA LISTO / SQLITE R-TREE ACTIVO"},
+            {"name": "PostGIS + 3D City Database + H3", "category": "Base Espacial 3D", "status": "ACTIVO (UBER H3 RES 5–9 + SQLITE R-TREE)"},
             {"name": "QGIS + UMEP (SOLWEIG)", "category": "Confort Térmico & Sombra", "status": "PIPELINE WORKER"},
             {"name": "SUMO + AequilibraE + r5py", "category": "Tráfico & Isocronas 15-Min", "status": "KDTREE ACTIVO / SUMO WORKER"},
             {"name": "SFINCS + HydroMT + CLIMADA", "category": "Inundación Ciclónica & Riesgo", "status": "PIPELINE WORKER"},

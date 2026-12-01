@@ -13,6 +13,7 @@ from typing import Any
 
 from shapely.geometry import mapping, shape
 
+from backend.h3_engine import get_h3_grid
 from backend.live_feeds import get_live_telemetry_summary
 from backend.spatial_store import load_layer_geojson
 
@@ -200,6 +201,71 @@ def resolve_spatial_map_action(
             "clear_highlight": True,
             "fly_to": DEFAULT_STATE_CAM,
             "analysis_context": {"action": "cleared_active_spatial_highlights"},
+        }
+
+    # 0b. Uber H3 Hexagonal Grid visualization
+    if any(p in q_low for p in ("uber h3", "h3", "hex", "hexagon", "hexagonal", "hexágono", "hexagono", "malla hexagonal")):
+        metric_key = "city_science_index"
+        metric_label = "City Science Index"
+        if any(k in q_low for k in ("solar", "pv", "photovoltaic", "fotovoltaic")):
+            metric_key = "solar_mw"
+            metric_label = "Rooftop Solar (MW)"
+        elif any(k in q_low for k in ("flood", "surge", "coastal", "risk", "inundac", "marea")):
+            metric_key = "surge_exposed_pct"
+            metric_label = "Surge <6m Exposure (%)"
+        elif any(k in q_low for k in ("infill", "housing", "vivienda")):
+            metric_key = "infill_homes_potential"
+            metric_label = "2050 Infill Homes"
+        elif any(k in q_low for k in ("15", "walk", "proxim")):
+            metric_key = "city15_score"
+            metric_label = "15-Minute City"
+        elif any(k in q_low for k in ("densit", "densidad", "pop")):
+            metric_key = "density_hab_ha_2025"
+            metric_label = "Population Density (hab/ha)"
+
+        res = 7 if muni_code else 6
+        grid = get_h3_grid(resolution=res, mun_code=muni_code, limit=800)
+        cells = list(grid.get("cells") or [])
+        cells.sort(key=lambda c: float(c.get(metric_key) or 0.0), reverse=True)
+        top_cells = cells[:6]
+        return {
+            "intent": "uber_h3_grid",
+            "title": (
+                f"Uber H3 Res {res} · {metric_label}" + (f" · {muni_label}" if muni_label else "")
+                if is_en
+                else f"Malla Uber H3 Res {res} · {metric_label}" + (f" · {muni_label}" if muni_label else "")
+            ),
+            "subtitle": f"{grid['count']} hex cells ({grid['hex_avg_area_km2']} km²/hex) · {grid['total_buildings']:,} 3D buildings",
+            "matched_count": grid["count"],
+            "layers_to_enable": ["h3Grid"],
+            "layers_to_disable": ["agebs"],
+            "active_metric": metric_key,
+            "h3_resolution": res,
+            "fly_to": muni_cam or DEFAULT_STATE_CAM,
+            "legend": [
+                {"label": f"Low {metric_label}", "color": "#440154"},
+                {"label": "Mid", "color": "#21918C"},
+                {"label": f"High {metric_label}", "color": "#FDE725"},
+            ],
+            "analysis_context": {
+                "h3_resolution": res,
+                "hex_cells_count": grid["count"],
+                "hex_avg_area_km2": grid["hex_avg_area_km2"],
+                "total_buildings": grid["total_buildings"],
+                "total_solar_mw": grid["total_solar_mw"],
+                "active_metric": metric_key,
+                "top_hex_hotspots": [
+                    {
+                        "h3_index": c["h3_index"],
+                        "city": c["city_name"],
+                        "buildings_count": c["buildings_count"],
+                        "solar_mw": c["solar_mw"],
+                        "city_science_index": c["city_science_index"],
+                        metric_key: c.get(metric_key),
+                    }
+                    for c in top_cells
+                ],
+            },
         }
 
     # 1. Protected Land / Conservation / ANPs / POER

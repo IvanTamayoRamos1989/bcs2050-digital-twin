@@ -46,6 +46,7 @@ RUN apt-get update \
     networkx>=3.3 \
     wntr>=1.5.0 \
     rasterio>=1.4.0 \
+    "h3>=4.1.0" \
     google-genai>=1.0.0 \
     "websockets>=13.0"
 

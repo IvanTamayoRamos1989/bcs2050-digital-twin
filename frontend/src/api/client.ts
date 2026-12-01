@@ -8,6 +8,8 @@ import type {
   CorridorPreset,
   GoalGapResponse,
   GovernanceSummaryResponse,
+  H3CellRecord,
+  H3GridResponse,
   InspectResponse,
   LiveTelemetrySummary,
   MetadataCatalogResponse,
@@ -70,6 +72,34 @@ export const TwinAPI = {
     });
     return apiFetch<{ count: number; parcels: ZoningParcelRecord[] }>(`/api/twin/zoning?${qs}`, { signal });
   },
+  getH3Grid: (
+    opts: {
+      resolution: number;
+      bbox?: [number, number, number, number] | null;
+      munCode?: string | null;
+      limit?: number;
+    },
+    signal?: AbortSignal,
+  ) => {
+    const qs = new URLSearchParams({
+      resolution: String(opts.resolution),
+      limit: String(opts.limit ?? 5000),
+    });
+    if (opts.bbox) {
+      qs.set("minx", String(opts.bbox[0]));
+      qs.set("miny", String(opts.bbox[1]));
+      qs.set("maxx", String(opts.bbox[2]));
+      qs.set("maxy", String(opts.bbox[3]));
+    }
+    if (opts.munCode && opts.munCode.length === 5) {
+      qs.set("mun_code", opts.munCode);
+    }
+    return apiFetch<H3GridResponse>(`/api/twin/h3/grid?${qs}`, { signal });
+  },
+  getH3Cell: (h3Index: string) =>
+    apiFetch<{ h3_index: string; resolution: number; cell: H3CellRecord; ring1_avg_csi: number | null; ring1_total_buildings: number }>(
+      `/api/twin/h3/cell/${encodeURIComponent(h3Index)}`,
+    ),
   inspect: (payload: { lon: number; lat: number; building_pk?: number | null; ageb_cvegeo?: string | null }) =>
     apiFetch<InspectResponse>("/api/twin/inspect", { method: "POST", body: JSON.stringify(payload) }),
   simulate: (payload: {
