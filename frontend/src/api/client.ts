@@ -1,6 +1,7 @@
 import type {
   AerialTour,
   ArchitectureResponse,
+  BestPracticesResponse,
   BuildingRecord,
   ChatResponse,
   CitizenPin,
@@ -108,10 +109,17 @@ export const TwinAPI = {
       scenario_name: string;
       target_year: number;
       custom_levers?: Record<string, number> | null;
+      enforce_data_limits?: boolean;
+      playbook_id?: string | null;
       language?: "es" | "en";
     },
     signal?: AbortSignal,
   ) => apiFetch<SimulationResponse>("/api/twin/simulate", { method: "POST", body: JSON.stringify(payload), signal }),
+  getBestPracticePlaybooks: (scopeId: string, language: "es" | "en" = "es", signal?: AbortSignal) =>
+    apiFetch<BestPracticesResponse>(
+      `/api/twin/scenarios/best-practices/${encodeURIComponent(scopeId)}?language=${language}`,
+      { signal },
+    ),
   compareScenarios: (scopeId: string) =>
     apiFetch<Record<string, unknown>>(`/api/twin/scenarios/compare/${encodeURIComponent(scopeId)}`),
   computeGoalGap: (payload: {

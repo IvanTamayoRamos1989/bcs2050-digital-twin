@@ -1230,6 +1230,19 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           },
           onHover: ({ x, y, object }) => {
             if (!object) return setHoverInfo(null);
+            const agebDelta = phase === "scenarios" && object.dominant_ageb ? deltas[object.dominant_ageb] : undefined;
+            const scenarioLineEn =
+              phase === "scenarios" && agebDelta
+                ? agebDelta.height_multiplier <= 1.001
+                  ? `Scenario ${simulation?.target_year ?? 2050}: Statutory ANP / no vertical growth (×1.0)`
+                  : `Scenario ${simulation?.target_year ?? 2050}: Infill Height ×${agebDelta.height_multiplier.toFixed(2)} · +${agebDelta.projected_solar_mw} MW · Water ${Math.round(agebDelta.water_relief_factor * 100)}%`
+                : null;
+            const scenarioLineEs =
+              phase === "scenarios" && agebDelta
+                ? agebDelta.height_multiplier <= 1.001
+                  ? `Escenario ${simulation?.target_year ?? 2050}: ANP / contención (×1.0)`
+                  : `Escenario ${simulation?.target_year ?? 2050}: Altura ×${agebDelta.height_multiplier.toFixed(2)} · +${agebDelta.projected_solar_mw} MW · Agua ${Math.round(agebDelta.water_relief_factor * 100)}%`
+                : null;
             setHoverInfo({
               x,
               y,
@@ -1239,11 +1252,13 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                     `${object.city_name} · ${metricMeta.shortLabelEn}: ${object[activeMetric] ?? 0} ${metricMeta.unit}`,
                     `3D Bldgs: ${object.buildings_count.toLocaleString()} | Solar: ${object.solar_mw} MW | Surge <6m: ${object.surge_exposed_pct}%`,
                     `Pop 2025: ${object.population_2025.toLocaleString()} | Area: ${object.area_km2} km²`,
+                    ...(scenarioLineEn ? [scenarioLineEn] : []),
                   ]
                 : [
                     `${object.city_name} · ${metricMeta.shortLabel}: ${object[activeMetric] ?? 0} ${metricMeta.unit}`,
                     `Edificios: ${object.buildings_count.toLocaleString()} | Solar: ${object.solar_mw} MW | Marea <6m: ${object.surge_exposed_pct}%`,
                     `Pob 2025: ${object.population_2025.toLocaleString()} | Área: ${object.area_km2} km²`,
+                    ...(scenarioLineEs ? [scenarioLineEs] : []),
                   ],
             });
           },

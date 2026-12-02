@@ -358,6 +358,109 @@ export interface SimulationTrajectoryPoint {
   sibcs_margin_p90?: number;
 }
 
+export interface LeverDataBound {
+  key: string;
+  label: string;
+  unit: string;
+  hard_min: number;
+  hard_max: number;
+  data_min: number;
+  data_max: number;
+  baseline: number;
+  best_practice_target: number;
+  step: number;
+  limiting_factor: string;
+  data_source: string;
+}
+
+export interface ClampedLeverNotice {
+  key: string;
+  label: string;
+  unit: string;
+  requested: number;
+  applied_limit: number;
+  data_min: number;
+  data_max: number;
+  limiting_factor: string;
+  data_source: string;
+}
+
+export interface SubsystemConstraintCheck {
+  id: string;
+  label: string;
+  status: "PASS" | "WARN" | "BREACH";
+  utilization_pct: number;
+  metric_summary: string;
+  limit_summary: string;
+  source: string;
+}
+
+export interface BestPracticePlanRef {
+  benchmark_id: string;
+  global_rank: number;
+  city: string;
+  country: string;
+  plan_official_title: string;
+  enacting_government: string;
+  adoption_year: number;
+  official_portal_url: string;
+}
+
+export interface BestPracticePlaybook {
+  id: string;
+  base_scenario_name: string;
+  benchmark_cities: string;
+  title: string;
+  subtitle: string;
+  doctrine_tag: string;
+  bcs_transferable_rule: string;
+  recommended_layers: string[];
+  levers: Record<string, number>;
+  data_bounded_levers: Record<string, number>;
+  clamped_count: number;
+  clamped_preview: ClampedLeverNotice[];
+  benchmark_plans: BestPracticePlanRef[];
+}
+
+export interface BestPracticesResponse {
+  scope_id: string;
+  scope_name: string;
+  data_envelope: Record<string, number>;
+  lever_bounds: Record<string, LeverDataBound>;
+  canonical_scenarios: string[];
+  playbooks: BestPracticePlaybook[];
+}
+
+export interface ScenarioDataConstraints {
+  enforce_data_limits: boolean;
+  overall_feasibility: "FEASIBLE" | "CONSTRAINED" | "INFEASIBLE";
+  feasible_score_pct: number;
+  clamped_levers: ClampedLeverNotice[];
+  exceeded_levers: ClampedLeverNotice[];
+  subsystem_checks: SubsystemConstraintCheck[];
+  lever_bounds: Record<string, LeverDataBound>;
+  data_envelope: Record<string, number>;
+  scenario_capex_25yr_mdp: number;
+  fiscal_envelope_25yr_mdp: number;
+  fiscal_utilization_pct: number;
+  active_playbook: {
+    id: string;
+    title: string;
+    subtitle: string;
+    doctrine_tag: string;
+    benchmark_cities: string;
+    bcs_transferable_rule: string;
+    recommended_layers: string[];
+    benchmark_plans: BestPracticePlanRef[];
+  } | null;
+  bau_delta_2050?: {
+    sdi_delta: number;
+    aquifer_delta_hm3: number;
+    sibcs_margin_delta_pct: number;
+    sprawl_avoided_ha: number;
+  };
+}
+
 export interface SimulationResponse {
   scope_id: string;
   scope_name: string;
@@ -378,6 +481,7 @@ export interface SimulationResponse {
   };
   ageb_deltas: Record<string, { height_multiplier: number; projected_solar_mw: number; water_relief_factor: number }>;
   vvuq?: VvuqMetadata;
+  data_constraints?: ScenarioDataConstraints;
 }
 
 export interface GoalGapResponse {

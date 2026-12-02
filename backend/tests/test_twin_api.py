@@ -392,3 +392,56 @@ def test_uber_h3_grid_hierarchy_and_inspection() -> None:
     levs = sim_partial.json()["levers"]
     assert levs["infill_share_pct"] == 80
     assert levs["ptar_reuse_target_pct"] >= 65
+
+
+def test_best_practice_playbooks_and_data_bounded_scenarios() -> None:
+    cabos_bp = client.get("/api/twin/scenarios/best-practices/03008?language=en")
+    loreto_bp = client.get("/api/twin/scenarios/best-practices/03009?language=en")
+    assert cabos_bp.status_code == 200 and loreto_bp.status_code == 200
+
+    dc = cabos_bp.json()
+    dl = loreto_bp.json()
+    assert len(dc["playbooks"]) == 6
+    assert any(pb["id"] == "BP_SINGAPORE_TUCSON_WATER_LOOP" and len(pb["benchmark_plans"]) >= 2 for pb in dc["playbooks"])
+    # Loreto's smaller Ramo 33 fiscal envelope yields a tighter SWRO data cap than Los Cabos
+    assert dl["lever_bounds"]["desalination_added_lps"]["data_max"] < dc["lever_bounds"]["desalination_added_lps"]["data_max"]
+
+    # Bounded simulation clamps out-of-range SWRO request cleanly
+    bounded = client.post(
+        "/api/twin/simulate",
+        json={
+            "scope_id": "03009",
+            "scenario_name": "COMPACT_SUSTAINABLE_2050",
+            "playbook_id": "BP_SINGAPORE_TUCSON_WATER_LOOP",
+            "enforce_data_limits": True,
+            "target_year": 2050,
+            "custom_levers": {"desalination_added_lps": 600},
+            "language": "en",
+        },
+    )
+    assert bounded.status_code == 200
+    bdata = bounded.json()
+    dc_b = bdata["data_constraints"]
+    assert dc_b["enforce_data_limits"] is True
+    assert bdata["levers"]["desalination_added_lps"] == dl["lever_bounds"]["desalination_added_lps"]["data_max"]
+    assert any(c["key"] == "desalination_added_lps" for c in dc_b["clamped_levers"])
+    assert len(dc_b["subsystem_checks"]) == 5
+    assert "bau_delta_2050" in dc_b and dc_b["active_playbook"]["id"] == "BP_SINGAPORE_TUCSON_WATER_LOOP"
+
+    # Unconstrained simulation keeps requested 600 lps and flags it under exceeded_levers
+    unbounded = client.post(
+        "/api/twin/simulate",
+        json={
+            "scope_id": "03009",
+            "scenario_name": "HIGH_GROWTH_TOURISM_STRESS",
+            "enforce_data_limits": False,
+            "target_year": 2050,
+            "custom_levers": {"desalination_added_lps": 600},
+            "language": "en",
+        },
+    )
+    assert unbounded.status_code == 200
+    udata = unbounded.json()
+    assert udata["levers"]["desalination_added_lps"] == 600
+    assert any(e["key"] == "desalination_added_lps" for e in udata["data_constraints"]["exceeded_levers"])
+    assert udata["data_constraints"]["overall_feasibility"] == "INFEASIBLE"

@@ -23,6 +23,7 @@ import type {
   AgebMetricKey,
   AretianPhase,
   BasemapMode,
+  BestPracticesResponse,
   CameraPreset,
   ChallengeId,
   ChatMapAction,
@@ -148,8 +149,17 @@ export const App: React.FC = () => {
   });
   const [goalGap, setGoalGap] = useState<GoalGapResponse | null>(null);
 
-  // Phase 3: Scenarios
+  // Phase 3: Scenarios (Best-Practice Playbooks & Data Bounds)
   const [scenarioName, setScenarioName] = useState<string>("COMPACT_SUSTAINABLE_2050");
+  const [activePlaybookId, setActivePlaybookId] = useState<string | null>(null);
+  const [enforceDataLimits, setEnforceDataLimits] = useState<boolean>(true);
+  const [bestPractices, setBestPractices] = useState<BestPracticesResponse | null>(null);
+  const [pinnedScenario, setPinnedScenario] = useState<{
+    label: string;
+    scopeId: string;
+    targetYear: number;
+    simulation: SimulationResponse;
+  } | null>(null);
   const [targetYear, setTargetYear] = useState<number>(2050);
   const [customLevers, setCustomLevers] = useState<Record<string, number>>({});
   const [simulation, setSimulation] = useState<SimulationResponse | null>(null);
@@ -344,7 +354,20 @@ export const App: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [phase, scopeId, goalTargets, language]);
 
-  // Refresh Scenario Simulation when scope, scenario, year, levers, or language change
+  // Fetch Best-Practice Playbooks & scope data bounds when scope or language changes
+  useEffect(() => {
+    const ctrl = new AbortController();
+    TwinAPI.getBestPracticePlaybooks(scopeId, language, ctrl.signal)
+      .then((res) => {
+        if (!ctrl.signal.aborted) setBestPractices(res);
+      })
+      .catch((err) => {
+        if (!ctrl.signal.aborted) console.warn("Best practices fetch error:", err);
+      });
+    return () => ctrl.abort();
+  }, [scopeId, language]);
+
+  // Refresh Scenario Simulation when scope, scenario, playbook, data-limits toggle, year, levers, or language change
   useEffect(() => {
     setSimLoading(true);
     const ctrl = new AbortController();
@@ -355,6 +378,8 @@ export const App: React.FC = () => {
           scenario_name: scenarioName,
           target_year: targetYear,
           custom_levers: Object.keys(customLevers).length > 0 ? customLevers : null,
+          enforce_data_limits: enforceDataLimits,
+          playbook_id: activePlaybookId,
           language,
         },
         ctrl.signal,
@@ -373,7 +398,7 @@ export const App: React.FC = () => {
       window.clearTimeout(t);
       ctrl.abort();
     };
-  }, [scopeId, scenarioName, targetYear, customLevers, language]);
+  }, [scopeId, scenarioName, targetYear, customLevers, enforceDataLimits, activePlaybookId, language]);
 
   // Refresh Recommendations when scope or language changes
   useEffect(() => {
@@ -460,12 +485,44 @@ export const App: React.FC = () => {
   );
 
   const handleSelectScenario = useCallback((name: string) => {
+    setActivePlaybookId(null);
     setScenarioName(name);
     setCustomLevers({});
   }, []);
 
+  const handleSelectPlaybook = useCallback(
+    (playbookId: string) => {
+      const pb = bestPractices?.playbooks.find((p) => p.id === playbookId);
+      setActivePlaybookId(playbookId);
+      if (pb?.base_scenario_name) {
+        setScenarioName(pb.base_scenario_name);
+      }
+      setCustomLevers({});
+      if (pb) {
+        showToast(`${pb.title} · ${pb.benchmark_cities}`);
+      }
+    },
+    [bestPractices, showToast],
+  );
+
+  const handlePinScenario = useCallback(() => {
+    if (!simulation) return;
+    setPinnedScenario({
+      label: simulation.scenario_meta.title,
+      scopeId,
+      targetYear,
+      simulation,
+    });
+    showToast(
+      language === "en"
+        ? `Pinned Scenario A: ${simulation.scenario_meta.title}`
+        : `Escenario A fijado: ${simulation.scenario_meta.title}`,
+    );
+  }, [language, scopeId, showToast, simulation, targetYear]);
+
   const handleApplyOptimalLevers = useCallback(
     (levers: Record<string, number>) => {
+      setActivePlaybookId(null);
       setScenarioName("COMPACT_SUSTAINABLE_2050");
       setCustomLevers(levers);
       setPhase("scenarios");
@@ -965,6 +1022,14 @@ export const App: React.FC = () => {
             onApplyOptimalLevers={handleApplyOptimalLevers}
             scenarioName={scenarioName}
             onSelectScenario={handleSelectScenario}
+            bestPractices={bestPractices}
+            activePlaybookId={activePlaybookId}
+            onSelectPlaybook={handleSelectPlaybook}
+            enforceDataLimits={enforceDataLimits}
+            onToggleEnforceDataLimits={() => setEnforceDataLimits((v) => !v)}
+            pinnedScenario={pinnedScenario}
+            onPinScenario={handlePinScenario}
+            onClearPinnedScenario={() => setPinnedScenario(null)}
             targetYear={targetYear}
             onTargetYearChange={setTargetYear}
             customLevers={customLevers}

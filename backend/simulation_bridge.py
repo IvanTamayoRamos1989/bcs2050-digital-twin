@@ -9,6 +9,14 @@ import unicodedata
 from typing import Any
 
 from backend.config import get_3dtiles_tileset_url, get_runtime_capabilities, use_bigquery
+from backend.scenario_lab import (
+    clamp_levers_to_data_limits,
+    compute_scope_data_limits,
+    evaluate_data_constraints,
+    filter_agebs_for_scope,
+    get_playbook_spec,
+    list_best_practice_playbooks,
+)
 from backend.spatial_store import SPATIAL_STORE, load_layer_geojson, load_summary
 from backend.vvuq import (
     HISTORICAL_VALIDATION_METRICS,
@@ -119,30 +127,11 @@ def _localize_contradiction(c: dict[str, Any], lang: str) -> dict[str, Any]:
     }
 
 
-def _scope_to_municipality_filter(scope_id: str) -> str | None:
-    if scope_id in {"03001", "03002", "03003", "03008", "03009"}:
-        return scope_id
-    return None
-
-
-def _filter_agebs_for_scope(scope_id: str) -> list[dict[str, Any]]:
-    agebs = load_layer_geojson("agebs").get("features", [])
-    mun_filter = _scope_to_municipality_filter(scope_id)
-    if mun_filter:
-        return [f["properties"] for f in agebs if f["properties"].get("municipality_code") == mun_filter]
-    if scope_id == "CORR-SUR-CABOS":
-        return [f["properties"] for f in agebs if f["properties"].get("municipality_code") == "03008"]
-    if scope_id == "CORR-CENTRO-LA-PAZ":
-        return [f["properties"] for f in agebs if f["properties"].get("municipality_code") == "03003"]
-    if scope_id == "CORR-VALLE-COMONDU":
-        return [f["properties"] for f in agebs if f["properties"].get("municipality_code") == "03001"]
-    if scope_id == "CORR-NORTE-LORETO-MULEGE":
-        return [f["properties"] for f in agebs if f["properties"].get("municipality_code") in {"03002", "03009"}]
-    return [f["properties"] for f in agebs]
+_filter_agebs_for_scope = filter_agebs_for_scope
 
 
 _ONTOLOGY_CACHE_LOCK = threading.Lock()
-_SIM_CACHE: dict[tuple[str, str, int, bool, str], tuple[float, dict[str, Any]]] = {}
+_SIM_CACHE: dict[tuple[str, str, int, bool, str, bool, str], tuple[float, dict[str, Any]]] = {}
 _RECS_CACHE: dict[tuple[str, bool, str], tuple[float, dict[str, Any]]] = {}
 _CACHE_TTL_SEC = 300.0
 
@@ -154,37 +143,50 @@ def run_twin_simulation(
     custom_levers: dict[str, Any] | None = None,
     target_year: int = 2050,
     language: str = "es",
+    enforce_data_limits: bool = False,
+    playbook_id: str | None = None,
+    _include_bau_delta: bool = True,
 ) -> dict[str, Any]:
     lang = "en" if str(language).strip().lower().startswith("en") else "es"
     bq_flag = use_bigquery()
-    cache_key = (scope_id, scenario_name, target_year, bq_flag, lang)
-    if custom_levers is None:
+    pb_spec = get_playbook_spec(playbook_id) if playbook_id else None
+    effective_scenario = pb_spec["base_scenario_name"] if pb_spec else scenario_name
+    cache_key = (scope_id, effective_scenario, target_year, bq_flag, lang, enforce_data_limits, playbook_id or "")
+    if custom_levers is None and _include_bau_delta:
         now = time.monotonic()
         with _ONTOLOGY_CACHE_LOCK:
             cached = _SIM_CACHE.get(cache_key)
             if cached and (now - cached[0]) < _CACHE_TTL_SEC:
                 return cached[1]
 
-    if custom_levers:
-        base_levers = CANONICAL_SCENARIOS.get(scenario_name) or ScenarioLevers()
-        merged_levers = {**base_levers.model_dump(), **custom_levers}
-        levers_obj = ScenarioLevers.model_validate(merged_levers)
+    base_levers = (
+        dict(pb_spec["levers"])
+        if pb_spec
+        else (CANONICAL_SCENARIOS.get(effective_scenario) or ScenarioLevers()).model_dump()
+    )
+    requested_levers = {**base_levers, **(custom_levers or {})}
+    limits_pack = compute_scope_data_limits(scope_id, language=lang)
+    if enforce_data_limits:
+        applied_levers, _, _ = clamp_levers_to_data_limits(requested_levers, limits_pack["lever_bounds"])
     else:
-        levers_obj = None
+        applied_levers = requested_levers
+
+    needs_custom = bool(custom_levers or enforce_data_limits or pb_spec)
+    levers_obj = ScenarioLevers.model_validate(applied_levers) if needs_custom else None
     sim = simulate_scenario(
         scope_id,
-        scenario_name=scenario_name,
+        scenario_name=effective_scenario,
         custom_levers=levers_obj,
         use_bigquery=bq_flag,
         persist_to_bq=False,
     )
     traj, vvuq_meta = compute_trajectory_vvuq(
         scope_id=scope_id,
-        scenario_name=scenario_name,
+        scenario_name=effective_scenario,
         levers=sim["levers"],
         trajectory=sim["trajectory"],
         use_bigquery=bq_flag,
-        custom_levers_used=custom_levers is not None,
+        custom_levers_used=needs_custom,
         language=lang,
     )
     yr_point = next((t for t in traj if t["year"] == target_year), traj[-1])
@@ -197,7 +199,7 @@ def run_twin_simulation(
     reuse_share = float(levers["ptar_reuse_target_pct"]) / 100.0
 
     ageb_deltas: dict[str, dict[str, float]] = {}
-    scope_agebs = _filter_agebs_for_scope(scope_id)
+    scope_agebs = filter_agebs_for_scope(scope_id)
     summary = load_summary()
     total_solar_potential_mw = sum(float(p.get("solar_mw") or 0.0) for p in scope_agebs)
 
@@ -206,8 +208,6 @@ def run_twin_simulation(
         c15 = float(p.get("city15_score") or 40.0)
         infill_cap = float(p.get("infill_homes_potential") or 0.0)
         in_anp = bool(p.get("in_anp"))
-        # Compact infill concentrates vertical intensification in well-served non-ANP AGEBs
-        # BAU pushes low-efficiency outward expansion on low-15m edge AGEBs
         if in_anp:
             h_mult = 1.0
         elif infill_share >= 0.45:
@@ -225,26 +225,75 @@ def run_twin_simulation(
 
     deployed_solar_mw = round(total_solar_potential_mw * solar_share * progress, 1)
 
-    meta_raw = SCENARIO_LABELS.get(scenario_name)
-    scenario_meta = (
-        {
-            "title": meta_raw["title_en"] if lang == "en" else meta_raw["title"],
-            "tag": meta_raw["tag_en"] if lang == "en" else meta_raw["tag"],
-            "summary": meta_raw["summary_en"] if lang == "en" else meta_raw["summary"],
-        }
-        if meta_raw
-        else {
-            "title": scenario_name.replace("_", " ").title(),
-            "tag": "Custom",
-            "summary": "Custom counterfactual policy scenario" if lang == "en" else "Escenario personalizado",
-        }
+    data_constraints = evaluate_data_constraints(
+        limits_pack=limits_pack,
+        requested_levers=requested_levers,
+        applied_levers=levers,
+        enforce_data_limits=enforce_data_limits,
+        trajectory=traj,
+        target_year=target_year,
+        playbook_id=playbook_id if pb_spec else None,
+        language=lang,
     )
+
+    if _include_bau_delta:
+        bau_sim = run_twin_simulation(
+            scope_id=scope_id,
+            scenario_name="BAU_TENDENCIAL",
+            custom_levers=None,
+            target_year=target_year,
+            language=lang,
+            enforce_data_limits=False,
+            playbook_id=None,
+            _include_bau_delta=False,
+        )
+        bau_yr = bau_sim["active_year_snapshot"]
+        bau_2050 = bau_sim["trajectory"][-1]
+        cur_2050 = traj[-1]
+        data_constraints["bau_delta_2050"] = {
+            "sdi_delta": round(float(yr_point["sdi_score_100"]) - float(bau_yr["sdi_score_100"]), 1),
+            "aquifer_delta_hm3": round(
+                float(yr_point["aquifer_effective_balance_hm3_yr"]) - float(bau_yr["aquifer_effective_balance_hm3_yr"]),
+                2,
+            ),
+            "sibcs_margin_delta_pct": round(
+                float(yr_point["sibcs_reserve_margin_pct"]) - float(bau_yr["sibcs_reserve_margin_pct"]),
+                1,
+            ),
+            "sprawl_avoided_ha": round(
+                float(bau_2050["cumulative_new_sprawl_ha"]) - float(cur_2050["cumulative_new_sprawl_ha"]),
+                1,
+            ),
+        }
+
+    active_pb = data_constraints.get("active_playbook")
+    if active_pb:
+        scenario_meta = {
+            "title": active_pb["title"],
+            "tag": active_pb["doctrine_tag"],
+            "summary": active_pb["subtitle"],
+        }
+    else:
+        meta_raw = SCENARIO_LABELS.get(effective_scenario)
+        scenario_meta = (
+            {
+                "title": meta_raw["title_en"] if lang == "en" else meta_raw["title"],
+                "tag": meta_raw["tag_en"] if lang == "en" else meta_raw["tag"],
+                "summary": meta_raw["summary_en"] if lang == "en" else meta_raw["summary"],
+            }
+            if meta_raw
+            else {
+                "title": effective_scenario.replace("_", " ").title(),
+                "tag": "Custom",
+                "summary": "Custom counterfactual policy scenario" if lang == "en" else "Escenario personalizado",
+            }
+        )
 
     result = {
         "scope_id": sim["scope_id"],
         "scope_name": sim["scope_name"],
         "scope_level": sim["scope_level"],
-        "scenario_name": scenario_name,
+        "scenario_name": effective_scenario,
         "scenario_meta": scenario_meta,
         "target_year": target_year,
         "levers": levers,
@@ -261,8 +310,9 @@ def run_twin_simulation(
         },
         "ageb_deltas": ageb_deltas,
         "vvuq": vvuq_meta,
+        "data_constraints": data_constraints,
     }
-    if custom_levers is None:
+    if custom_levers is None and _include_bau_delta:
         with _ONTOLOGY_CACHE_LOCK:
             _SIM_CACHE[cache_key] = (time.monotonic(), result)
     return result

@@ -52,6 +52,7 @@ from backend.simulation_bridge import (
     compute_goal_gap,
     generate_recommendations,
     get_architecture_catalog,
+    list_best_practice_playbooks,
     run_twin_simulation,
 )
 from backend.spatial_store import (
@@ -105,6 +106,8 @@ class SimulateRequest(BaseModel):
     scenario_name: str = "COMPACT_SUSTAINABLE_2050"
     target_year: int = Field(default=2050, ge=2025, le=2050)
     custom_levers: dict[str, Any] | None = None
+    enforce_data_limits: bool = False
+    playbook_id: str | None = None
     language: str = Field(default="es", pattern="^(es|en)$")
 
 
@@ -323,7 +326,20 @@ def twin_simulate(req: SimulateRequest) -> dict[str, Any]:
             custom_levers=req.custom_levers,
             target_year=req.target_year,
             language=req.language,
+            enforce_data_limits=req.enforce_data_limits,
+            playbook_id=req.playbook_id,
         )
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/twin/scenarios/best-practices/{scope_id}")
+def twin_best_practice_playbooks(
+    scope_id: str,
+    language: str = Query(default="es", pattern="^(es|en)$"),
+) -> dict[str, Any]:
+    try:
+        return list_best_practice_playbooks(scope_id=scope_id, language=language)
     except KeyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

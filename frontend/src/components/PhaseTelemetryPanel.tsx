@@ -1,18 +1,23 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
+  Award,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Download,
   Droplets,
   ExternalLink,
   Loader2,
   MapPin,
   Navigation,
+  Pin,
   RotateCcw,
   Route,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
   Waves,
 } from "lucide-react";
@@ -36,6 +41,7 @@ import {
 import type {
   ActivePhysicsOverlay,
   AretianPhase,
+  BestPracticesResponse,
   CameraPreset,
   GoalGapResponse,
   InspectResponse,
@@ -80,6 +86,19 @@ interface Props {
   onApplyOptimalLevers: (levers: Record<string, number>) => void;
   scenarioName: string;
   onSelectScenario: (name: string) => void;
+  bestPractices?: BestPracticesResponse | null;
+  activePlaybookId?: string | null;
+  onSelectPlaybook?: (playbookId: string) => void;
+  enforceDataLimits?: boolean;
+  onToggleEnforceDataLimits?: () => void;
+  pinnedScenario?: {
+    label: string;
+    scopeId: string;
+    targetYear: number;
+    simulation: SimulationResponse;
+  } | null;
+  onPinScenario?: () => void;
+  onClearPinnedScenario?: () => void;
   targetYear: number;
   onTargetYearChange: (yr: number) => void;
   customLevers: Record<string, number>;
@@ -107,6 +126,22 @@ const SCENARIO_PRESETS = [
   { id: "BAU_TENDENCIAL", labelEs: "BAU Tendencial", labelEn: "BAU Baseline", badgeEs: "Riesgo", badgeEn: "Risk", badgeCls: "text-[var(--hig-amber)]" },
   { id: "HIGH_GROWTH_TOURISM_STRESS", labelEs: "Auge Turístico +65%", labelEn: "Tourism Boom +65%", badgeEs: "Estrés", badgeEn: "Stress", badgeCls: "text-[var(--hig-red)]" },
   { id: "CLIMATE_SHOCK_IPCC_SSP585", labelEs: "Choque IPCC SSP5-8.5", labelEn: "IPCC SSP5-8.5 Shock", badgeEs: "Clima", badgeEn: "Climate", badgeCls: "text-[var(--hig-cyan)]" },
+];
+
+const PRIMARY_LEVER_SPECS = [
+  { k: "infill_share_pct", lEn: "Urban Infill Share (%)", lEs: "Infill Intraurbano (%)", min: 10, max: 90, step: 2, unit: "%" },
+  { k: "ptar_reuse_target_pct", lEn: "Purple-Line Reuse (%)", lEs: "Reúso Línea Morada (%)", min: 10, max: 90, step: 2, unit: "%" },
+  { k: "desalination_added_lps", lEn: "SWRO Desalination (lps)", lEs: "Desalación SWRO (lps)", min: 0, max: 600, step: 25, unit: "lps" },
+  { k: "distributed_solar_share_pct", lEn: "Distributed Solar (%)", lEs: "Solar Distribuida (%)", min: 5, max: 75, step: 2, unit: "%" },
+  { k: "suds_coverage_pct", lEn: "SUDS Coverage (%)", lEs: "Cobertura SUDS (%)", min: 10, max: 95, step: 5, unit: "%" },
+];
+
+const ADVANCED_LEVER_SPECS = [
+  { k: "water_efficiency_target_pct", lEn: "Network Efficiency (%)", lEs: "Eficiencia Física Red (%)", min: 45, max: 88, step: 2, unit: "%" },
+  { k: "target_infill_density_hab_ha", lEn: "Infill Density (hab/ha)", lEs: "Densidad Infill (hab/ha)", min: 25, max: 110, step: 2, unit: "hab/ha" },
+  { k: "tourism_demand_multiplier", lEn: "Tourism Demand Factor (×)", lEs: "Demanda Turística (×)", min: 0.8, max: 1.75, step: 0.05, unit: "×" },
+  { k: "climate_recharge_shock_pct", lEn: "Climate Recharge Shock (%)", lEs: "Choque Recarga Climática (%)", min: -25, max: 5, step: 2, unit: "%" },
+  { k: "annual_capex_boost_pct", lEn: "CAPEX & PPP Boost (%)", lEs: "Impulso CAPEX & APP (%)", min: 0, max: 75, step: 5, unit: "%" },
 ];
 
 const YEARS = [2025, 2027, 2031, 2035, 2040, 2050];
@@ -138,6 +173,14 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
   onApplyOptimalLevers,
   scenarioName,
   onSelectScenario,
+  bestPractices = null,
+  activePlaybookId = null,
+  onSelectPlaybook,
+  enforceDataLimits = true,
+  onToggleEnforceDataLimits,
+  pinnedScenario = null,
+  onPinScenario,
+  onClearPinnedScenario,
   targetYear,
   onTargetYearChange,
   customLevers,
@@ -154,6 +197,8 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
 }) => {
   const isEn = language === "en";
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const [scenarioTab, setScenarioTab] = useState<"best_practices" | "canonical">("best_practices");
+  const [showAdvancedLevers, setShowAdvancedLevers] = useState<boolean>(false);
 
   useEffect(() => {
     if (inspection && phase === "diagnostics") {
@@ -698,33 +743,286 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
           </>
         )}
 
-        {/* PHASE 3: SCENARIO LAB */}
-        {phase === "scenarios" && (
-          <>
-            <div className="grid grid-cols-2 gap-2">
-              {SCENARIO_PRESETS.map((sc) => {
-                const active = scenarioName === sc.id;
-                return (
-                  <button
-                    key={sc.id}
-                    type="button"
-                    onClick={() => onSelectScenario(sc.id)}
-                    className={`rounded-2xl p-2.5 text-left transition-all cursor-pointer ${
-                      active
-                        ? "bg-[var(--hig-accent)]/18 ring-1 ring-[var(--hig-accent)] text-[var(--hig-ink)]"
-                        : "hig-content-group text-[var(--hig-ink-2)] hover:bg-[var(--hig-pill-bg)]"
+        {/* PHASE 3: BEST-PRACTICE & DATA-BOUNDED SCENARIO LAB */}
+        {phase === "scenarios" && (() => {
+          const dc = simulation?.data_constraints;
+          const leverBounds = dc?.lever_bounds || bestPractices?.lever_bounds || {};
+          const feasibility = dc?.overall_feasibility || "CONSTRAINED";
+          const feasibilityCls =
+            feasibility === "FEASIBLE"
+              ? "bg-[#30D158]/16 text-[var(--hig-green)] ring-[#30D158]/40"
+              : feasibility === "INFEASIBLE"
+                ? "bg-[#FF453A]/16 text-[var(--hig-red)] ring-[#FF453A]/40"
+                : "bg-[#FF9F0A]/16 text-[var(--hig-amber)] ring-[#FF9F0A]/40";
+          const feasibilityLabel =
+            feasibility === "FEASIBLE"
+              ? (isEn ? "FEASIBLE" : "VIABLE")
+              : feasibility === "INFEASIBLE"
+                ? (isEn ? "DATA BREACH" : "RUPTURA DATOS")
+                : (isEn ? "DATA-CAPPED" : "ACOTADO");
+
+          const renderLeverRow = (lv: (typeof PRIMARY_LEVER_SPECS)[number]) => {
+            const b = leverBounds[lv.k];
+            const rawVal = Number(customLevers[lv.k] ?? simulation?.levers?.[lv.k] ?? b?.baseline ?? lv.min);
+            const hardMin = b ? b.hard_min : lv.min;
+            const hardMax = b ? b.hard_max : lv.max;
+            const dataMin = b ? b.data_min : lv.min;
+            const dataMax = b ? b.data_max : lv.max;
+            const sMin = enforceDataLimits ? dataMin : hardMin;
+            const sMax = enforceDataLimits ? dataMax : hardMax;
+            const clampedVal = Math.max(sMin, Math.min(sMax, rawVal));
+            const exceedsData = rawVal < dataMin - 1e-4 || rawVal > dataMax + 1e-4;
+            const wasClamped = Boolean(dc?.clamped_levers?.some((c) => c.key === lv.k));
+            const safeSpan = Math.max(0.01, hardMax - hardMin);
+            const safeLeftPct = Math.max(0, Math.min(100, ((dataMin - hardMin) / safeSpan) * 100));
+            const safeWidthPct = Math.max(6, Math.min(100 - safeLeftPct, ((dataMax - dataMin) / safeSpan) * 100));
+
+            return (
+              <div key={lv.k} className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[var(--hig-ink-2)] truncate">{isEn ? lv.lEn : lv.lEs}</span>
+                  <span
+                    className={`font-mono-num font-semibold shrink-0 ${
+                      exceedsData
+                        ? "text-[var(--hig-red)]"
+                        : wasClamped
+                          ? "text-[var(--hig-amber)]"
+                          : "text-[var(--hig-accent)]"
                     }`}
                   >
-                    <span className={`text-[10px] font-semibold uppercase tracking-wide ${sc.badgeCls}`}>
-                      {isEn ? sc.badgeEn : sc.badgeEs}
+                    {Number.isInteger(lv.step) ? Math.round(clampedVal) : clampedVal.toFixed(2)} {lv.unit}
+                  </span>
+                </div>
+                <div className="relative flex items-center">
+                  {!enforceDataLimits && b && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-[#30D158]/30"
+                      style={{ left: `${safeLeftPct}%`, width: `${safeWidthPct}%` }}
+                    />
+                  )}
+                  <input
+                    type="range"
+                    aria-label={isEn ? lv.lEn : lv.lEs}
+                    min={sMin}
+                    max={sMax}
+                    step={b ? b.step : lv.step}
+                    value={clampedVal}
+                    onChange={(e) => onLeverChange(lv.k, Number(e.target.value))}
+                    className="ios-slider relative z-10"
+                  />
+                </div>
+                {b && (
+                  <div className="flex items-center justify-between gap-2 text-[9.5px] text-[var(--hig-ink-3)]">
+                    <span className="truncate">{b.limiting_factor}</span>
+                    <span className="font-mono-num shrink-0">
+                      {enforceDataLimits
+                        ? `${dataMin}–${dataMax}${lv.unit}`
+                        : exceedsData
+                          ? (isEn ? `Cap ≤${dataMax}${lv.unit}` : `Tope ≤${dataMax}${lv.unit}`)
+                          : `${dataMin}–${dataMax}${lv.unit}`}
                     </span>
-                    <p className="text-[11.5px] font-semibold leading-tight mt-0.5 text-[var(--hig-ink)]">
-                      {isEn ? sc.labelEn : sc.labelEs}
+                  </div>
+                )}
+              </div>
+            );
+          };
+
+          return (
+          <>
+            {/* Data-Limits Guardrail Bar + Overall Feasibility */}
+            <div className="hig-content-group rounded-2xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={onToggleEnforceDataLimits}
+                  aria-pressed={enforceDataLimits}
+                  className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 min-h-[36px] max-sm:min-h-[44px] text-[10.5px] font-semibold transition-all cursor-pointer ${
+                    enforceDataLimits
+                      ? "bg-[#30D158]/16 text-[var(--hig-green)] ring-1 ring-[#30D158]/40"
+                      : "bg-[#FF453A]/14 text-[var(--hig-red)] ring-1 ring-[#FF453A]/35"
+                  }`}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {enforceDataLimits
+                      ? (isEn ? "Data Limits: ON" : "Límites Datos: ON")
+                      : (isEn ? "Stress Test (Unbounded)" : "Estrés Libre")}
+                  </span>
+                </button>
+                {dc && (
+                  <span className={`rounded-full px-2.5 py-1 font-mono-num text-[9.5px] font-semibold ring-1 ${feasibilityCls}`}>
+                    {feasibilityLabel} · {dc.feasible_score_pct}%
+                  </span>
+                )}
+              </div>
+
+              {dc?.bau_delta_2050 && (
+                <div className="grid grid-cols-3 gap-1.5 pt-0.5 text-center text-[9.5px]">
+                  <div className="rounded-xl bg-[var(--hig-pill-bg)] px-1.5 py-1">
+                    <p className="text-[var(--hig-ink-3)]">{isEn ? "vs BAU SDI" : "vs BAU SDI"}</p>
+                    <p className={`font-mono-num font-semibold ${dc.bau_delta_2050.sdi_delta >= 0 ? "text-[var(--hig-green)]" : "text-[var(--hig-red)]"}`}>
+                      {dc.bau_delta_2050.sdi_delta >= 0 ? "+" : ""}{dc.bau_delta_2050.sdi_delta} pts
                     </p>
-                  </button>
-                );
-              })}
+                  </div>
+                  <div className="rounded-xl bg-[var(--hig-pill-bg)] px-1.5 py-1">
+                    <p className="text-[var(--hig-ink-3)]">{isEn ? "vs BAU Water" : "vs BAU Agua"}</p>
+                    <p className={`font-mono-num font-semibold ${dc.bau_delta_2050.aquifer_delta_hm3 >= 0 ? "text-[var(--hig-cyan)]" : "text-[var(--hig-red)]"}`}>
+                      {dc.bau_delta_2050.aquifer_delta_hm3 >= 0 ? "+" : ""}{dc.bau_delta_2050.aquifer_delta_hm3} hm³
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-[var(--hig-pill-bg)] px-1.5 py-1">
+                    <p className="text-[var(--hig-ink-3)]">{isEn ? "Sprawl Saved" : "Suelo Ahorrado"}</p>
+                    <p className="font-mono-num font-semibold text-[var(--hig-green)]">
+                      {dc.bau_delta_2050.sprawl_avoided_ha >= 0 ? "+" : ""}{fmtNumber(dc.bau_delta_2050.sprawl_avoided_ha, language, 0)} ha
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
+
+            {/* Scenario Source Switcher: Global Best Practices vs Canonical BCS */}
+            <div className="ios-segmented grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                onClick={() => setScenarioTab("best_practices")}
+                className={`rounded-full py-1.5 min-h-[34px] max-sm:min-h-[44px] text-[10.5px] font-semibold transition-all cursor-pointer ${
+                  scenarioTab === "best_practices" ? "ios-segment-active" : "text-[var(--hig-ink-2)]"
+                }`}
+              >
+                {isEn ? "Best Practices (6)" : "Mejores Prácticas (6)"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setScenarioTab("canonical")}
+                className={`rounded-full py-1.5 min-h-[34px] max-sm:min-h-[44px] text-[10.5px] font-semibold transition-all cursor-pointer ${
+                  scenarioTab === "canonical" ? "ios-segment-active" : "text-[var(--hig-ink-2)]"
+                }`}
+              >
+                {isEn ? "BCS Canonical (4)" : "Canónicos BCS (4)"}
+              </button>
+            </div>
+
+            {scenarioTab === "best_practices" && bestPractices ? (
+              <div className="grid grid-cols-2 gap-2">
+                {bestPractices.playbooks.map((pb) => {
+                  const active = activePlaybookId === pb.id;
+                  return (
+                    <button
+                      key={pb.id}
+                      type="button"
+                      onClick={() => onSelectPlaybook?.(pb.id)}
+                      className={`rounded-2xl p-2.5 text-left transition-all cursor-pointer min-h-[58px] ${
+                        active
+                          ? "bg-[var(--hig-accent)]/18 ring-1 ring-[var(--hig-accent)] text-[var(--hig-ink)]"
+                          : "hig-content-group text-[var(--hig-ink-2)] hover:bg-[var(--hig-pill-bg)]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[9.5px] font-semibold uppercase tracking-wide text-[var(--hig-accent)] truncate">
+                          {pb.doctrine_tag}
+                        </span>
+                        {pb.clamped_count > 0 && (
+                          <span className="rounded-full bg-[#FF9F0A]/18 px-1.5 py-0.5 font-mono-num text-[8.5px] font-semibold text-[var(--hig-amber)] shrink-0">
+                            {pb.clamped_count} {isEn ? "cap" : "tope"}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] font-semibold leading-tight mt-0.5 text-[var(--hig-ink)]">
+                        {pb.title}
+                      </p>
+                      <p className="text-[9.5px] text-[var(--hig-ink-3)] mt-0.5 truncate">{pb.benchmark_cities}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                {SCENARIO_PRESETS.map((sc) => {
+                  const active = !activePlaybookId && scenarioName === sc.id;
+                  return (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      onClick={() => onSelectScenario(sc.id)}
+                      className={`rounded-2xl p-2.5 text-left transition-all cursor-pointer min-h-[52px] ${
+                        active
+                          ? "bg-[var(--hig-accent)]/18 ring-1 ring-[var(--hig-accent)] text-[var(--hig-ink)]"
+                          : "hig-content-group text-[var(--hig-ink-2)] hover:bg-[var(--hig-pill-bg)]"
+                      }`}
+                    >
+                      <span className={`text-[10px] font-semibold uppercase tracking-wide ${sc.badgeCls}`}>
+                        {isEn ? sc.badgeEn : sc.badgeEs}
+                      </span>
+                      <p className="text-[11.5px] font-semibold leading-tight mt-0.5 text-[var(--hig-ink)]">
+                        {isEn ? sc.labelEn : sc.labelEs}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Active Best-Practice Evidence Card */}
+            {dc?.active_playbook && (
+              <div className="hig-content-group rounded-2xl p-3 space-y-1.5 border border-[var(--hig-accent)]/25">
+                <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[var(--hig-accent)]">
+                  <Award className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {isEn ? "Adopted Statutory Benchmark" : "Referencia Normativa Global"} · {dc.active_playbook.benchmark_cities}
+                  </span>
+                </div>
+                <p className="text-[10.5px] text-[var(--hig-ink)] leading-snug">
+                  {dc.active_playbook.bcs_transferable_rule}
+                </p>
+                {dc.active_playbook.benchmark_plans.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {dc.active_playbook.benchmark_plans.map((bp) => (
+                      <a
+                        key={bp.benchmark_id}
+                        href={bp.official_portal_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] px-2 py-0.5 text-[9.5px] text-[var(--hig-ink-2)] hover:text-[var(--hig-accent)]"
+                      >
+                        <span>#{bp.global_rank} {bp.city} ({bp.adoption_year})</span>
+                        <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Clamped / Exceeded BCS Data Notices */}
+            {dc && dc.clamped_levers.length > 0 && enforceDataLimits && (
+              <div className="rounded-2xl bg-[#FF9F0A]/14 p-2.5 ring-1 ring-[#FF9F0A]/35 text-[10px] space-y-1">
+                <p className="font-semibold text-[var(--hig-amber)]">
+                  {isEn
+                    ? `Bounded by ${simulation?.scope_name || "BCS"} real-data limits (${dc.clamped_levers.length}):`
+                    : `Acotado por datos reales de ${simulation?.scope_name || "BCS"} (${dc.clamped_levers.length}):`}
+                </p>
+                {dc.clamped_levers.map((cl) => (
+                  <p key={cl.key} className="font-mono-num text-[var(--hig-ink-2)]">
+                    {cl.label}: {cl.requested}{cl.unit} → <span className="font-semibold text-[var(--hig-ink)]">{cl.applied_limit}{cl.unit}</span> ({cl.data_source})
+                  </p>
+                ))}
+              </div>
+            )}
+            {dc && dc.exceeded_levers.length > 0 && !enforceDataLimits && (
+              <div className="rounded-2xl bg-[#FF453A]/14 p-2.5 ring-1 ring-[#FF453A]/35 text-[10px] space-y-1">
+                <p className="font-semibold text-[var(--hig-red)]">
+                  {isEn
+                    ? `Exceeding BCS physical/fiscal data caps (${dc.exceeded_levers.length}):`
+                    : `Rebasando topes físicos/fiscales BCS (${dc.exceeded_levers.length}):`}
+                </p>
+                {dc.exceeded_levers.map((ex) => (
+                  <p key={ex.key} className="font-mono-num text-[var(--hig-ink-2)]">
+                    {ex.label}: {ex.requested}{ex.unit} (cap {ex.data_min}–{ex.data_max}{ex.unit})
+                  </p>
+                ))}
+              </div>
+            )}
 
             {/* Horizon Time Segmented Pill */}
             <div className="hig-content-group rounded-2xl p-3 space-y-2">
@@ -757,10 +1055,59 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     {simLoading && <Loader2 className="h-3 w-3 animate-spin text-[var(--hig-accent)] shrink-0" />}
                     <span className="truncate">{simulation.scenario_meta.title}</span>
                   </span>
-                  <span className="rounded-full bg-[#FF9F0A]/15 px-2 py-0.5 font-mono-num text-[9px] font-semibold text-[var(--hig-amber)] shrink-0">
-                    {simLoading ? (isEn ? "UPDATING" : "ACTUALIZANDO") : isEn ? "MODELED" : "MODELADO"}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {onPinScenario && (
+                      <button
+                        type="button"
+                        onClick={onPinScenario}
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-2.5 py-1 text-[9.5px] font-semibold text-[var(--hig-accent)] cursor-pointer"
+                      >
+                        <Pin className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>{isEn ? "Pin A" : "Fijar A"}</span>
+                      </button>
+                    )}
+                    <span className="rounded-full bg-[#FF9F0A]/15 px-2 py-0.5 font-mono-num text-[9px] font-semibold text-[var(--hig-amber)]">
+                      {simLoading ? (isEn ? "UPDATING" : "ACTUALIZANDO") : isEn ? "MODELED" : "MODELADO"}
+                    </span>
+                  </div>
                 </div>
+
+                {/* Pinned A vs Current B Side-by-Side Comparison */}
+                {pinnedScenario && (
+                  <div className="hig-content-group rounded-2xl p-3 space-y-2 border border-[#5856D6]/30">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                      <span className="font-semibold text-[#5856D6] dark:text-[#7D7AFF] truncate">
+                        {isEn ? "Comparison: Pinned A vs Current" : "Comparativa: Fijado A vs Actual"}
+                      </span>
+                      {onClearPinnedScenario && (
+                        <button
+                          type="button"
+                          onClick={onClearPinnedScenario}
+                          className="text-[10px] text-[var(--hig-ink-3)] hover:text-[var(--hig-red)] cursor-pointer"
+                        >
+                          {isEn ? "Clear A" : "Quitar A"}
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                      <span className="text-[var(--hig-ink-3)]">{isEn ? "Metric" : "Métrica"}</span>
+                      <span className="font-semibold text-[var(--hig-ink-2)] truncate">A · {pinnedScenario.label}</span>
+                      <span className="font-semibold text-[var(--hig-accent)] truncate">B · {simulation.scenario_meta.title}</span>
+                      <span className="text-[var(--hig-ink-2)]">SDI-100</span>
+                      <span className="font-mono-num">{pinnedScenario.simulation.active_year_snapshot.sdi_score_100}</span>
+                      <span className="font-mono-num font-semibold">{simulation.active_year_snapshot.sdi_score_100}</span>
+                      <span className="text-[var(--hig-ink-2)]">{isEn ? "Aquifer" : "Acuífero"}</span>
+                      <span className="font-mono-num">{pinnedScenario.simulation.active_year_snapshot.aquifer_effective_balance_hm3_yr} hm³</span>
+                      <span className="font-mono-num font-semibold">{simulation.active_year_snapshot.aquifer_effective_balance_hm3_yr} hm³</span>
+                      <span className="text-[var(--hig-ink-2)]">{isEn ? "SIBCS %" : "SIBCS %"}</span>
+                      <span className="font-mono-num">{pinnedScenario.simulation.active_year_snapshot.sibcs_reserve_margin_pct}%</span>
+                      <span className="font-mono-num font-semibold">{simulation.active_year_snapshot.sibcs_reserve_margin_pct}%</span>
+                      <span className="text-[var(--hig-ink-2)]">CAPEX 25a</span>
+                      <span className="font-mono-num">{pinnedScenario.simulation.data_constraints?.scenario_capex_25yr_mdp ?? "-"} MDP</span>
+                      <span className="font-mono-num font-semibold">{dc?.scenario_capex_25yr_mdp ?? "-"} MDP</span>
+                    </div>
+                  </div>
+                )}
 
                 {simulation.breach_warnings.length > 0 && (
                   <div className="rounded-2xl bg-[#FF453A]/14 p-3 ring-1 ring-[#FF453A]/35 text-[11px] text-[var(--hig-ink)] flex items-start gap-2.5">
@@ -816,11 +1163,61 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {/* Policy Levers */}
+                {/* 5 Real-Data Subsystem & Fiscal Constraint Meters */}
+                {dc && dc.subsystem_checks.length > 0 && (
+                  <div className="hig-content-group rounded-2xl p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[var(--hig-ink-2)]">
+                        {isEn ? "Real-Data Carrying Capacity" : "Límites por Datos Reales"}
+                      </span>
+                      <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">
+                        {fmtCurrencyMdp(dc.scenario_capex_25yr_mdp, language)} / {fmtNumber(dc.fiscal_envelope_25yr_mdp, language, 0)} MDP
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {dc.subsystem_checks.map((chk) => {
+                        const barCls =
+                          chk.status === "PASS"
+                            ? "bg-[var(--hig-green)]"
+                            : chk.status === "WARN"
+                              ? "bg-[var(--hig-amber)]"
+                              : "bg-[var(--hig-red)]";
+                        const badgeCls =
+                          chk.status === "PASS"
+                            ? "text-[var(--hig-green)]"
+                            : chk.status === "WARN"
+                              ? "text-[var(--hig-amber)]"
+                              : "text-[var(--hig-red)]";
+                        return (
+                          <div key={chk.id} className="space-y-1 text-[10px]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-[var(--hig-ink)] truncate">{chk.label}</span>
+                              <span className={`font-mono-num font-semibold shrink-0 ${badgeCls}`}>
+                                {chk.metric_summary}
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-[var(--hig-pill-bg)] overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all ${barCls}`}
+                                style={{ width: `${Math.max(6, Math.min(100, chk.utilization_pct))}%` }}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[9px] text-[var(--hig-ink-3)]">
+                              <span className="truncate">{chk.limit_summary}</span>
+                              <span className="shrink-0">{chk.source}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Data-Bounded Policy Levers */}
                 <div className="hig-content-group rounded-2xl p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-[11px] font-semibold text-[var(--hig-ink-2)]">
-                      {isEn ? "Counterfactual Levers" : "Palancas Contrafactuales"}
+                      {isEn ? "Data-Bounded Policy Levers" : "Palancas Acotadas por Datos"}
                     </p>
                     {Object.keys(customLevers).length > 0 && onResetLevers && (
                       <button
@@ -833,32 +1230,25 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                       </button>
                     )}
                   </div>
-                  {[
-                    { k: "infill_share_pct", l: isEn ? "Urban Infill Share (%)" : "Infill Intraurbano (%)", min: 10, max: 90, step: 2 },
-                    { k: "ptar_reuse_target_pct", l: isEn ? "Purple-Line Reuse (%)" : "Reúso Línea Morada (%)", min: 10, max: 90, step: 2 },
-                    { k: "desalination_added_lps", l: isEn ? "SWRO Desalination (lps)" : "Desalación SWRO (lps)", min: 0, max: 600, step: 25 },
-                    { k: "distributed_solar_share_pct", l: isEn ? "Distributed Solar (%)" : "Solar Distribuida (%)", min: 5, max: 75, step: 2 },
-                    { k: "suds_coverage_pct", l: isEn ? "SUDS Coverage (%)" : "Cobertura SUDS (%)", min: 10, max: 95, step: 5 },
-                  ].map((lv) => (
-                    <div key={lv.k} className="space-y-1.5">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-[var(--hig-ink-2)]">{lv.l}</span>
-                        <span className="font-mono-num text-[var(--hig-accent)] font-semibold">
-                          {customLevers[lv.k] ?? simulation.levers[lv.k]}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        aria-label={lv.l}
-                        min={lv.min}
-                        max={lv.max}
-                        step={lv.step}
-                        value={customLevers[lv.k] ?? simulation.levers[lv.k]}
-                        onChange={(e) => onLeverChange(lv.k, Number(e.target.value))}
-                        className="ios-slider"
-                      />
+                  {PRIMARY_LEVER_SPECS.map(renderLeverRow)}
+
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedLevers((v) => !v)}
+                    className="flex w-full items-center justify-between rounded-xl bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-3 py-2 text-[10.5px] font-semibold text-[var(--hig-ink-2)] cursor-pointer"
+                  >
+                    <span>
+                      {isEn
+                        ? "Demand, Density, Climate & Fiscal Levers (5)"
+                        : "Demanda, Densidad, Clima y Presupuesto (5)"}
+                    </span>
+                    {showAdvancedLevers ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                  </button>
+                  {showAdvancedLevers && (
+                    <div className="space-y-2.5 pt-1">
+                      {ADVANCED_LEVER_SPECS.map(renderLeverRow)}
                     </div>
-                  ))}
+                  )}
                 </div>
 
                 {/* Trajectory ComposedChart with P10–P90 VVUQ Confidence Band */}
@@ -938,9 +1328,14 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     </div>
                   )}
                 </div>
+              </>
+            )}
+          </>
+          );
+        })()}
 
-                {/* Coupled OGC Physics Simulation Workers (Cloud Run Jobs) */}
-                {onRunPhysicsProcess && (
+        {/* Coupled OGC Physics Simulation Workers (Cloud Run Jobs) */}
+        {phase === "scenarios" && simulation && onRunPhysicsProcess && (
                   <div className="hig-content-group rounded-2xl p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-[var(--hig-cyan)]">
@@ -1067,10 +1462,6 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     )}
                   </div>
                 )}
-              </>
-            )}
-          </>
-        )}
 
         {/* PHASE 4: RECOMMENDATIONS */}
         {phase === "recommendations" && recommendations && (
