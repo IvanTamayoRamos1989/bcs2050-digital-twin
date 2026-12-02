@@ -46,6 +46,7 @@ interface Props {
   onToggleH3Extruded: () => void;
   activeH3Resolution: number;
   h3Stats: { count: number; hexAreaKm2: number; hexEdgeKm: number } | null;
+  h3Loading?: boolean;
 }
 
 const CHALLENGES: {
@@ -314,6 +315,7 @@ export const ChallengeLayerDock: React.FC<Props> = ({
   onToggleH3Extruded,
   activeH3Resolution,
   h3Stats,
+  h3Loading = false,
 }) => {
   const isEn = language === "en";
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() =>
@@ -390,7 +392,7 @@ export const ChallengeLayerDock: React.FC<Props> = ({
           type="button"
           onClick={onToggleCollapse}
           aria-label={isEn ? "Done" : "Listo"}
-          className="sm:hidden min-h-[36px] rounded-full bg-[var(--hig-pill-bg)] px-3.5 py-1 text-[12px] font-semibold text-[var(--hig-accent)] cursor-pointer"
+          className="sm:hidden min-h-[44px] rounded-full bg-[var(--hig-pill-bg)] px-4 py-1 text-[12px] font-semibold text-[var(--hig-accent)] cursor-pointer"
         >
           {isEn ? "Done" : "Listo"}
         </button>
@@ -467,7 +469,7 @@ export const ChallengeLayerDock: React.FC<Props> = ({
                     type="button"
                     aria-pressed={isSel}
                     onClick={() => onSelectMetric(mKey)}
-                    className={`rounded-full px-2.5 py-1 text-[10.5px] font-semibold transition-all cursor-pointer ${
+                    className={`rounded-full px-2.5 py-1 max-sm:min-h-[44px] text-[10.5px] font-semibold transition-all cursor-pointer ${
                       isSel
                         ? "bg-[var(--hig-accent)] text-white shadow-sm"
                         : "bg-[var(--hig-pill-bg)] text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)]"
@@ -622,7 +624,7 @@ export const ChallengeLayerDock: React.FC<Props> = ({
                       type="button"
                       aria-pressed={active}
                       onClick={() => onH3ResolutionChange(resOpt)}
-                      className={`rounded-full py-1 font-mono-num text-[10px] font-semibold transition-all cursor-pointer ${
+                      className={`min-h-[30px] max-sm:min-h-[44px] rounded-full py-1 font-mono-num text-[10px] font-semibold transition-all cursor-pointer ${
                         active
                           ? "ios-segment-active text-[var(--hig-ink)]"
                           : "text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)]"
@@ -634,13 +636,22 @@ export const ChallengeLayerDock: React.FC<Props> = ({
                 })}
               </div>
 
-              <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                <span className="font-mono-num text-[var(--hig-ink-2)]">
-                  Res {activeH3Resolution}
-                  {h3Stats ? ` · ${h3Stats.hexAreaKm2} km²/hex · ${h3Stats.count.toLocaleString()}` : ""}
-                </span>
-                <label className="flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--hig-ink-2)] cursor-pointer">
-                  <span>{isEn ? "3D Prisms" : "Prismas 3D"}</span>
+              <div className="space-y-1.5 text-[10.5px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono-num text-[var(--hig-ink-2)]">
+                    Res {activeH3Resolution}
+                    {h3Stats && h3Stats.count > 0
+                      ? ` · ${h3Stats.hexAreaKm2} km²/hex · ${h3Stats.count.toLocaleString()} ${isEn ? "hex" : "celdas"}`
+                      : ""}
+                  </span>
+                  {h3Loading && (
+                    <span className="font-mono-num text-[9.5px] font-semibold text-[var(--hig-accent)] animate-pulse">
+                      {isEn ? "Loading..." : "Cargando..."}
+                    </span>
+                  )}
+                </div>
+                <label className="flex items-center justify-between gap-2 min-h-[32px] max-sm:min-h-[44px] text-[11px] font-medium text-[var(--hig-ink-2)] cursor-pointer">
+                  <span>{isEn ? "3D Hexagonal Prisms" : "Prismas Hexagonales 3D"}</span>
                   <IosSwitch
                     checked={h3Extruded}
                     onChange={onToggleH3Extruded}
@@ -692,15 +703,15 @@ export const ChallengeLayerDock: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* 4 One-Click Thematic Presets */}
+          {/* 4 One-Click Thematic Presets (2x2 clean non-truncated pills) */}
           {viewMode !== "citizen" && onApplyLayerPreset && (
-            <div className="grid grid-cols-4 gap-1">
+            <div className="grid grid-cols-2 gap-1.5">
               {LAYER_PRESETS.map((pr) => (
                 <button
                   key={pr.id}
                   type="button"
                   onClick={() => onApplyLayerPreset(pr.patch, isEn ? pr.labelEn : pr.labelEs)}
-                  className="rounded-xl bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-1.5 py-1 text-[9.5px] font-semibold text-[var(--hig-ink)] truncate transition-colors cursor-pointer"
+                  className="rounded-xl bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-2.5 py-1.5 max-sm:min-h-[44px] text-[10.5px] font-semibold text-[var(--hig-ink)] truncate transition-colors cursor-pointer"
                 >
                   {isEn ? pr.labelEn : pr.labelEs}
                 </button>
@@ -806,7 +817,7 @@ export const ChallengeLayerDock: React.FC<Props> = ({
             >
               {citizenShowAllLayers
                 ? isEn ? "Show simplified neighborhood layers" : "Ver solo capas ciudadanas"
-                : isEn ? "Show all 27 technical layers" : "Mostrar las 27 capas técnicas"}
+                : isEn ? "Show all 28 technical layers" : "Mostrar las 28 capas técnicas"}
             </button>
           )}
         </div>

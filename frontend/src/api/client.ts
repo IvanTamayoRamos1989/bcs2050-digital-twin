@@ -102,13 +102,16 @@ export const TwinAPI = {
     ),
   inspect: (payload: { lon: number; lat: number; building_pk?: number | null; ageb_cvegeo?: string | null }) =>
     apiFetch<InspectResponse>("/api/twin/inspect", { method: "POST", body: JSON.stringify(payload) }),
-  simulate: (payload: {
-    scope_id: string;
-    scenario_name: string;
-    target_year: number;
-    custom_levers?: Record<string, number> | null;
-    language?: "es" | "en";
-  }) => apiFetch<SimulationResponse>("/api/twin/simulate", { method: "POST", body: JSON.stringify(payload) }),
+  simulate: (
+    payload: {
+      scope_id: string;
+      scenario_name: string;
+      target_year: number;
+      custom_levers?: Record<string, number> | null;
+      language?: "es" | "en";
+    },
+    signal?: AbortSignal,
+  ) => apiFetch<SimulationResponse>("/api/twin/simulate", { method: "POST", body: JSON.stringify(payload), signal }),
   compareScenarios: (scopeId: string) =>
     apiFetch<Record<string, unknown>>(`/api/twin/scenarios/compare/${encodeURIComponent(scopeId)}`),
   computeGoalGap: (payload: {
@@ -120,8 +123,10 @@ export const TwinAPI = {
     target_suds_coverage_pct: number;
     language?: "es" | "en";
   }) => apiFetch<GoalGapResponse>("/api/twin/goal-gap", { method: "POST", body: JSON.stringify(payload) }),
-  getRecommendations: (scopeId: string, language: "es" | "en" = "es") =>
-    apiFetch<RecommendationsResponse>(`/api/twin/recommendations/${encodeURIComponent(scopeId)}?language=${language}`),
+  getRecommendations: (scopeId: string, language: "es" | "en" = "es", signal?: AbortSignal) =>
+    apiFetch<RecommendationsResponse>(`/api/twin/recommendations/${encodeURIComponent(scopeId)}?language=${language}`, {
+      signal,
+    }),
   chat: (payload: { query: string; scope_id: string; scenario_name: string; language?: "es" | "en" }) =>
     apiFetch<ChatResponse>("/api/twin/chat", { method: "POST", body: JSON.stringify(payload) }),
   getArchitecture: (language: "es" | "en" = "es") =>
@@ -211,5 +216,22 @@ export const TwinAPI = {
     }
     if (opts.label) qs.set("label", opts.label);
     return `${BASE}/api/twin/export/${kind}?${qs.toString()}`;
+  },
+  buildH3ExportUrl: (
+    resolution: number,
+    format: "geojson" | "csv",
+    bbox?: [number, number, number, number] | null,
+  ) => {
+    const qs = new URLSearchParams({
+      resolution: String(resolution),
+      format,
+    });
+    if (bbox) {
+      qs.set("minx", String(bbox[0]));
+      qs.set("miny", String(bbox[1]));
+      qs.set("maxx", String(bbox[2]));
+      qs.set("maxy", String(bbox[3]));
+    }
+    return `${BASE}/api/twin/h3/export?${qs.toString()}`;
   },
 };

@@ -38,7 +38,7 @@ from backend.metadata_catalog import (
 )
 from backend.ogc_api import router as ogc_router
 from backend.ai_strategist import answer_strategist_chat_grounded
-from backend.h3_engine import get_h3_cell_detail, get_h3_grid
+from backend.h3_engine import export_h3_grid, get_h3_cell_detail, get_h3_grid, warmup_h3_hierarchy_async
 from backend.participation import (
     create_citizen_pin,
     get_governance_summary,
@@ -66,6 +66,7 @@ from backend.spatial_store import (
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     ensure_spatial_data_ready()
+    warmup_h3_hierarchy_async()
     if enable_realtime_traffic():
         REALTIME_TRAFFIC_HUB.start()
     yield
@@ -243,10 +244,10 @@ def twin_zoning(
 @app.get("/api/twin/h3/grid")
 def twin_h3_grid(
     resolution: int = Query(default=7, ge=5, le=9),
-    minx: float | None = Query(default=None, ge=-116.5, le=-108.5),
-    miny: float | None = Query(default=None, ge=22.0, le=28.8),
-    maxx: float | None = Query(default=None, ge=-116.5, le=-108.5),
-    maxy: float | None = Query(default=None, ge=22.0, le=28.8),
+    minx: float | None = Query(default=None, ge=-180.0, le=180.0),
+    miny: float | None = Query(default=None, ge=-90.0, le=90.0),
+    maxx: float | None = Query(default=None, ge=-180.0, le=180.0),
+    maxy: float | None = Query(default=None, ge=-90.0, le=90.0),
     mun_code: str | None = Query(default=None),
     limit: int = Query(default=5000, ge=10, le=10000),
 ) -> dict[str, Any]:
@@ -262,6 +263,37 @@ def twin_h3_grid(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/twin/h3/export")
+def twin_h3_export(
+    resolution: int = Query(default=7, ge=5, le=9),
+    format: str = Query(default="geojson", pattern="^(geojson|csv)$"),
+    minx: float | None = Query(default=None, ge=-180.0, le=180.0),
+    miny: float | None = Query(default=None, ge=-90.0, le=90.0),
+    maxx: float | None = Query(default=None, ge=-180.0, le=180.0),
+    maxy: float | None = Query(default=None, ge=-90.0, le=90.0),
+    mun_code: str | None = Query(default=None),
+    limit: int = Query(default=3000, ge=10, le=6000),
+) -> Response:
+    try:
+        payload, media_type, filename = export_h3_grid(
+            resolution=resolution,
+            fmt=format,
+            minx=minx,
+            miny=miny,
+            maxx=maxx,
+            maxy=maxy,
+            mun_code=mun_code,
+            limit=limit,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=payload,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/api/twin/h3/cell/{h3_index}")

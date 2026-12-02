@@ -299,7 +299,7 @@ export const StrategistChatDrawer: React.FC<Props> = ({
             onClick={handleResetChat}
             aria-label={isEn ? "Reset conversation" : "Reiniciar conversación"}
             title={isEn ? "New Conversation" : "Nueva conversación"}
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--hig-pill-bg)] text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)] transition-colors cursor-pointer"
+            className="flex h-8 w-8 max-sm:h-11 max-sm:w-11 items-center justify-center rounded-full bg-[var(--hig-pill-bg)] text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)] transition-colors cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -307,21 +307,21 @@ export const StrategistChatDrawer: React.FC<Props> = ({
             type="button"
             onClick={onClose}
             aria-label={isEn ? "Close AI Strategist" : "Cerrar Estratega IA"}
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--hig-pill-bg)] text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)] transition-colors cursor-pointer"
+            className="flex h-8 w-8 max-sm:h-11 max-sm:w-11 items-center justify-center rounded-full bg-[var(--hig-pill-bg)] text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)] transition-colors cursor-pointer"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {/* Quick Prompts (Scrollbar Hidden) */}
-      <div className="flex gap-1.5 overflow-x-auto border-b border-[var(--hig-divider)] px-3.5 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      {/* Quick Prompts (Clean Wrap on Mobile/Compact) */}
+      <div className="flex flex-wrap sm:flex-nowrap gap-1.5 sm:overflow-x-auto border-b border-[var(--hig-divider)] px-3.5 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {QUICK_PROMPTS[language].map((qp) => (
           <button
             key={qp}
             type="button"
             onClick={() => sendQuery(qp)}
-            className="ios-pill shrink-0 px-3 py-1 text-[10.5px] font-medium text-[var(--hig-accent)] cursor-pointer"
+            className="ios-pill shrink-0 max-sm:max-w-full max-sm:text-left px-3 py-1.5 max-sm:min-h-[36px] text-[10.5px] font-medium text-[var(--hig-accent)] cursor-pointer"
           >
             {qp}
           </button>

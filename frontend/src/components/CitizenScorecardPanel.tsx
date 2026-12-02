@@ -6,7 +6,6 @@ import {
   MapPin,
   MessageSquarePlus,
   ShieldCheck,
-  SlidersHorizontal,
   Sun,
   ThermometerSun,
 } from "lucide-react";
@@ -38,8 +37,9 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
   liveTelemetry,
   language,
   onOpenParticipation,
-  onSwitchToTechnical,
+  onSwitchToTechnical: _onSwitchToTechnical,
 }) => {
+  void _onSwitchToTechnical;
   const isEn = language === "en";
 
   if (collapsed) {
@@ -48,33 +48,75 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
 
   const mun = overview?.municipalities[scopeId];
   const st = overview?.state;
-  const zoneName = mun ? mun.name : st?.name || "Baja California Sur";
-  const c15 = Number(inspection?.ageb?.city15_score ?? mun?.city15_score ?? st?.city15_score ?? 81.0);
-  const csi = Number(inspection?.ageb?.city_science_index ?? mun?.city_science_index ?? st?.city_science_index ?? 66.6);
-  const carrying = Number(
-    inspection?.ageb?.carrying_resilience_score ?? mun?.carrying_resilience_score ?? st?.carrying_resilience_score ?? 71.0,
+  const inspectedMuni =
+    typeof inspection?.ageb?.municipality_name === "string"
+      ? inspection.ageb.municipality_name
+      : inspection?.h3?.cell_res8?.city_name && inspection.h3.cell_res8.buildings_count > 0
+        ? inspection.h3.cell_res8.city_name
+        : null;
+  const zoneName = inspectedMuni || (mun ? mun.name : st?.name || "Baja California Sur");
+  const c15 = Number(
+    inspection?.ageb?.city15_score ??
+      inspection?.h3?.cell_res8?.city15_score ??
+      mun?.city15_score ??
+      st?.city15_score ??
+      81.0,
   );
-  const surgePct = Number(inspection?.ageb?.surge_exposed_pct ?? 6.1);
+  const csi = Number(
+    inspection?.ageb?.city_science_index ??
+      inspection?.h3?.cell_res8?.city_science_index ??
+      mun?.city_science_index ??
+      st?.city_science_index ??
+      66.6,
+  );
+  const carrying = Number(
+    inspection?.ageb?.carrying_resilience_score ??
+      inspection?.h3?.cell_res8?.carrying_resilience_score ??
+      mun?.carrying_resilience_score ??
+      st?.carrying_resilience_score ??
+      71.0,
+  );
+  const surgePct = Number(
+    inspection?.ageb?.surge_exposed_pct ?? inspection?.h3?.cell_res8?.surge_exposed_pct ?? 6.1,
+  );
 
-  const weatherKey = scopeId === "03008" ? "los_cabos" : scopeId === "03009" ? "loreto" : "la_paz";
+  const weatherKeyMap: Record<string, string> = {
+    "03008": "cabo_san_lucas",
+    "03009": "loreto",
+    "03001": "ciudad_constitucion",
+    "03002": "santa_rosalia",
+    "03003": "la_paz",
+  };
+  const weatherKey = weatherKeyMap[scopeId] || "la_paz";
   const tempC = liveTelemetry?.weather?.[weatherKey]?.temp_c ?? liveTelemetry?.weather?.la_paz?.temp_c;
   const tandeoInfo = inspection?.tandeo_lapaz;
   const rawTandeo = tandeoInfo?.dias_tandeo || tandeoInfo?.dias || tandeoInfo?.frecuencia;
   const tandeoSchedule = rawTandeo ? formatTandeoSchedule(rawTandeo, isEn) : null;
+  const aquiferDma = typeof inspection?.aquifer?.dma_2023_hm3 === "number" ? inspection.aquifer.dma_2023_hm3 : null;
 
   const nearestHealth = inspection?.nearest_services?.health?.[0];
   const nearestSchool = inspection?.nearest_services?.education?.[0];
   const nearestTransit = inspection?.nearest_transit?.[0];
+  const formatTransitWalk = (meters: number) => {
+    if (meters > 5000) return isEn ? "No stop within 5 km" : "Sin parada <5 km";
+    if (meters >= 1000) return `${(meters / 1000).toFixed(1)} km`;
+    return `${fmtNumber(Math.round(meters), language)} m`;
+  };
 
-  const typicalHomeSolarKwhYr = Math.round(3.0 * 1720);
-  const typicalHomeSavingsPct = 58;
+  const selectedKwp =
+    typeof inspection?.building?.solar_kwp === "number" && inspection.building.solar_kwp > 0
+      ? inspection.building.solar_kwp
+      : null;
+  const refKwp = selectedKwp ?? 3.0;
+  const typicalHomeSolarKwhYr = Math.round(refKwp * 1720);
+  const typicalHomeSavingsPct = selectedKwp ? 72 : 58;
 
   const waterGrade =
-    carrying >= 75
-      ? { labelEs: "Estable", labelEn: "Stable", cls: "bg-[#64D2FF]/15 text-[var(--hig-cyan)]" }
-      : carrying >= 55
-        ? { labelEs: "Atención Tandeo", labelEn: "Watch · Rationed", cls: "bg-[#FF9F0A]/15 text-[var(--hig-amber)]" }
-        : { labelEs: "Estrés Hídrico", labelEn: "High Water Stress", cls: "bg-[#FF453A]/15 text-[var(--hig-red)]" };
+    tandeoSchedule || (aquiferDma != null && aquiferDma < -5)
+      ? { labelEs: "Estrés / Tandeo", labelEn: "Deficit · Rationed", cls: "bg-[#FF453A]/15 text-[var(--hig-red)]" }
+      : (aquiferDma != null && aquiferDma < 0) || carrying < 75
+        ? { labelEs: "Atención Tandeo", labelEn: "Watch · Constrained", cls: "bg-[#FF9F0A]/15 text-[var(--hig-amber)]" }
+        : { labelEs: "Equilibrado", labelEn: "Balanced Supply", cls: "bg-[#64D2FF]/15 text-[var(--hig-cyan)]" };
 
   const riskGrade =
     surgePct >= 20
@@ -116,7 +158,7 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
           type="button"
           onClick={onToggleCollapse}
           aria-label={isEn ? "Done" : "Listo"}
-          className="sm:hidden min-h-[36px] rounded-full bg-[var(--hig-pill-bg)] px-3.5 py-1 text-[12px] font-semibold text-[var(--hig-accent)] cursor-pointer"
+          className="sm:hidden min-h-[44px] rounded-full bg-[var(--hig-pill-bg)] px-4 py-1 text-[12px] font-semibold text-[var(--hig-accent)] cursor-pointer"
         >
           {isEn ? "Done" : "Listo"}
         </button>
@@ -217,8 +259,8 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
           <p className="text-[11px] leading-snug text-[var(--hig-ink-2)]">
             {nearestHealth || nearestSchool || nearestTransit
               ? isEn
-                ? `Nearest school: ${nearestSchool ? `${nearestSchool.walk_min} min (${nearestSchool.name})` : "N/A"} · Health: ${nearestHealth ? `${nearestHealth.walk_min} min` : "N/A"} · Bus: ${nearestTransit ? `${fmtNumber(Math.round(nearestTransit.walk_m), language)} m` : "N/A"}.`
-                : `Escuela cercana: ${nearestSchool ? `${nearestSchool.walk_min} min (${nearestSchool.name})` : "N/D"} · Clínica: ${nearestHealth ? `${nearestHealth.walk_min} min` : "N/D"} · Parada: ${nearestTransit ? `${fmtNumber(Math.round(nearestTransit.walk_m), language)} m` : "N/D"}.`
+                ? `Nearest school: ${nearestSchool ? `${nearestSchool.walk_min} min (${nearestSchool.name})` : "N/A"} · Health: ${nearestHealth ? `${nearestHealth.walk_min} min` : "N/A"} · Transit: ${nearestTransit ? formatTransitWalk(nearestTransit.walk_m) : "N/A"}.`
+                : `Escuela cercana: ${nearestSchool ? `${nearestSchool.walk_min} min (${nearestSchool.name})` : "N/D"} · Clínica: ${nearestHealth ? `${nearestHealth.walk_min} min` : "N/D"} · Transporte: ${nearestTransit ? formatTransitWalk(nearestTransit.walk_m) : "N/D"}.`
               : isEn
                 ? "Measures how easily families can reach schools, clinics, parks, and bus stops on foot."
                 : "Mide qué tan fácil es llegar caminando a escuelas, clínicas, parques y paradas de camión."}
@@ -242,9 +284,13 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
             </span>
           </div>
           <p className="text-[11px] leading-snug text-[var(--hig-ink-2)]">
-            {isEn
-              ? `With BCS high solar irradiance (2,150 kWh/m²/yr), a 3 kWp home array produces ~${fmtNumber(typicalHomeSolarKwhYr, language)} kWh/yr (*illustrative).`
-              : `Con la alta radiación de BCS (2,150 kWh/m²/año), un sistema de 3 kWp genera ~${fmtNumber(typicalHomeSolarKwhYr, language)} kWh/año (*referencial).`}
+            {selectedKwp
+              ? isEn
+                ? `Selected roof array (${selectedKwp} kWp) yields ~${fmtNumber(typicalHomeSolarKwhYr, language)} kWh/yr at 2,150 kWh/m² irradiance.`
+                : `Cubierta seleccionada (${selectedKwp} kWp) genera ~${fmtNumber(typicalHomeSolarKwhYr, language)} kWh/año.`
+              : isEn
+                ? `With BCS high solar irradiance (2,150 kWh/m²/yr), a 3 kWp home array produces ~${fmtNumber(typicalHomeSolarKwhYr, language)} kWh/yr (*illustrative).`
+                : `Con la alta radiación de BCS (2,150 kWh/m²/año), un sistema de 3 kWp genera ~${fmtNumber(typicalHomeSolarKwhYr, language)} kWh/año (*referencial).`}
           </p>
         </section>
 
@@ -253,24 +299,14 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
           <p className="text-[11.5px] font-semibold text-[var(--hig-ink)]">
             {isEn ? "Have a proposal for your street or PMDU?" : "¿Tienes una propuesta para el PMDU de tu colonia?"}
           </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={onOpenParticipation}
-              className="hig-lift flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[var(--hig-accent)] hover:bg-[var(--hig-accent-hover)] px-3.5 py-2 text-[11.5px] font-semibold text-white transition-colors cursor-pointer"
-            >
-              <MessageSquarePlus className="h-3.5 w-3.5" />
-              <span>{isEn ? "Pin Proposal on Map" : "Dejar Pin en PMDU"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onSwitchToTechnical}
-              className="ios-pill flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-medium text-[var(--hig-ink)] cursor-pointer"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>{isEn ? "Technical" : "Técnico"}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onOpenParticipation}
+            className="hig-lift flex w-full min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-[var(--hig-accent)] hover:bg-[var(--hig-accent-hover)] px-3.5 py-2 text-[11.5px] font-semibold text-white transition-colors cursor-pointer"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            <span>{isEn ? "Pin Proposal on Map" : "Dejar Pin en PMDU"}</span>
+          </button>
         </div>
 
         {/* Privacy Disclosure */}

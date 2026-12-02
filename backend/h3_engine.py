@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import math
 import sqlite3
@@ -16,6 +18,7 @@ from backend.spatial_store import get_active_sqlite_path, load_layer_geojson
 logger = logging.getLogger("bcs2050.h3_engine")
 
 SUPPORTED_RESOLUTIONS = (5, 6, 7, 8, 9)
+BCS_BOUNDS = (-116.5, 22.0, -108.5, 28.8)
 DEFAULT_RES9_BBOX = (-110.38, 22.85, -109.65, 24.20)  # Los Cabos + La Paz urban corridors
 
 _CACHE_LOCK = threading.Lock()
@@ -376,6 +379,24 @@ def _query_res9_cells(
     return trimmed
 
 
+def _clamp_bcs_bbox(
+    minx: float | None,
+    miny: float | None,
+    maxx: float | None,
+    maxy: float | None,
+) -> tuple[float, float, float, float] | None:
+    if not all(v is not None and math.isfinite(float(v)) for v in (minx, miny, maxx, maxy)):
+        return None
+    bx0, by0, bx1, by1 = BCS_BOUNDS
+    x0 = max(bx0, min(float(minx), float(maxx)))
+    x1 = min(bx1, max(float(minx), float(maxx)))
+    y0 = max(by0, min(float(miny), float(maxy)))
+    y1 = min(by1, max(float(miny), float(maxy)))
+    if x0 >= x1 or y0 >= y1:
+        return None
+    return (x0, y0, x1, y1)
+
+
 def get_h3_grid(
     *,
     resolution: int = 7,
@@ -391,28 +412,30 @@ def get_h3_grid(
     if res not in SUPPORTED_RESOLUTIONS:
         raise ValueError(f"Unsupported H3 resolution {resolution}. Valid: {SUPPORTED_RESOLUTIONS}")
 
-    has_bbox = all(v is not None and math.isfinite(float(v)) for v in (minx, miny, maxx, maxy))
+    clamped_bbox = _clamp_bcs_bbox(minx, miny, maxx, maxy)
 
     if res == 9:
-        x0, y0, x1, y1 = (
-            (float(minx), float(miny), float(maxx), float(maxy))
-            if has_bbox
-            else DEFAULT_RES9_BBOX
-        )
+        if clamped_bbox is None or (clamped_bbox[2] - clamped_bbox[0]) > 2.2 or (clamped_bbox[3] - clamped_bbox[1]) > 2.2:
+            x0, y0, x1, y1 = DEFAULT_RES9_BBOX
+        else:
+            x0, y0, x1, y1 = clamped_bbox
         cells = _query_res9_cells(minx=x0, miny=y0, maxx=x1, maxy=y1, mun_code=mun_code, limit=limit)
     else:
         hierarchy = _ensure_hierarchy_loaded()
         all_cells = list(hierarchy[res].values())
         if mun_code and len(mun_code) == 5:
             all_cells = [c for c in all_cells if c["mun_code"] == mun_code]
-        if has_bbox:
-            x0, y0, x1, y1 = float(minx), float(miny), float(maxx), float(maxy)
-            pad = 0.25 if res == 5 else (0.10 if res == 6 else (0.04 if res == 7 else 0.015))
-            all_cells = [
-                c
-                for c in all_cells
-                if (x0 - pad) <= c["lon"] <= (x1 + pad) and (y0 - pad) <= c["lat"] <= (y1 + pad)
-            ]
+        if clamped_bbox is not None:
+            x0, y0, x1, y1 = clamped_bbox
+            # Statewide views still return statewide grid cells without empty clipping
+            is_statewide_view = (x1 - x0) >= 6.5 and (y1 - y0) >= 5.0
+            if not is_statewide_view:
+                pad = 0.25 if res == 5 else (0.10 if res == 6 else (0.04 if res == 7 else 0.015))
+                all_cells = [
+                    c
+                    for c in all_cells
+                    if (x0 - pad) <= c["lon"] <= (x1 + pad) and (y0 - pad) <= c["lat"] <= (y1 + pad)
+                ]
         all_cells.sort(key=lambda c: (c["buildings_count"], c["population_2025"]), reverse=True)
         cells = all_cells[:limit]
 
@@ -521,3 +544,103 @@ def inspect_point_h3(lon: float, lat: float) -> dict[str, Any]:
         "ring1_buildings_count": detail["ring1_total_buildings"],
         "ring1_neighbors_count": detail["neighbors_populated_count"],
     }
+
+
+def export_h3_grid(
+    *,
+    resolution: int = 7,
+    fmt: str = "geojson",
+    minx: float | None = None,
+    miny: float | None = None,
+    maxx: float | None = None,
+    maxy: float | None = None,
+    mun_code: str | None = None,
+    limit: int = 3000,
+) -> tuple[bytes, str, str]:
+    """Export Uber H3 hexagonal cells with metrics as GeoJSON polygons or CSV."""
+    grid = get_h3_grid(
+        resolution=resolution,
+        minx=minx,
+        miny=miny,
+        maxx=maxx,
+        maxy=maxy,
+        mun_code=mun_code,
+        limit=limit,
+    )
+    cells = grid["cells"]
+    fmt_clean = str(fmt or "geojson").strip().lower()
+    if fmt_clean == "csv":
+        buf = io.StringIO()
+        fieldnames = [
+            "h3_index",
+            "resolution",
+            "lon",
+            "lat",
+            "area_km2",
+            "mun_code",
+            "city_name",
+            "buildings_count",
+            "total_gfa_m2",
+            "built_density_pct",
+            "avg_height_m",
+            "solar_mw",
+            "surge_exposed_pct",
+            "population_2025",
+            "infill_homes_potential",
+            "city_science_index",
+            "city15_score",
+        ]
+        writer = csv.DictWriter(buf, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        for c in cells:
+            writer.writerow(c)
+        return (
+            buf.getvalue().encode("utf-8"),
+            "text/csv; charset=utf-8",
+            f"bcs2050_h3_res{grid['resolution']}.csv",
+        )
+
+    import json
+
+    features: list[dict[str, Any]] = []
+    for c in cells:
+        boundary_latlon = h3.cell_to_boundary(c["h3_index"])
+        ring = [[round(float(lng), 6), round(float(lat), 6)] for lat, lng in boundary_latlon]
+        if ring and ring[0] != ring[-1]:
+            ring.append(ring[0])
+        features.append(
+            {
+                "type": "Feature",
+                "geometry": {"type": "Polygon", "coordinates": [ring]},
+                "properties": c,
+            }
+        )
+    fc = {
+        "type": "FeatureCollection",
+        "name": f"bcs2050_uber_h3_res{grid['resolution']}",
+        "metadata": {
+            "index_engine": "uber_h3_v4",
+            "resolution": grid["resolution"],
+            "count": len(features),
+            "total_buildings": grid["total_buildings"],
+        },
+        "features": features,
+    }
+    return (
+        json.dumps(fc, ensure_ascii=False).encode("utf-8"),
+        "application/geo+json; charset=utf-8",
+        f"bcs2050_h3_res{grid['resolution']}.geojson",
+    )
+
+
+def warmup_h3_hierarchy_async() -> None:
+    """Pre-warm the H3 Res 5-8 hierarchy in a background thread after startup."""
+
+    def _run() -> None:
+        try:
+            _ensure_hierarchy_loaded()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Background H3 warmup skipped cleanly: %s", exc)
+
+    t = threading.Thread(target=_run, name="h3-warmup", daemon=True)
+    t.start()

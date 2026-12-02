@@ -7,6 +7,7 @@ import { ArcLayer, GeoJsonLayer, IconLayer, LineLayer, PolygonLayer, Scatterplot
 import { Box, Building2, ChevronUp, Compass, Film, Layers, LocateFixed, Mountain, Sparkles, Square, X } from "lucide-react";
 import { TwinAPI } from "../api/client";
 import { fmtNumber } from "../utils/formatters";
+import { buildMapStyle, getHillshadePaint, getSkySpec } from "../utils/mapStyles";
 import type {
   ActivePhysicsOverlay,
   AerialTour,
@@ -65,7 +66,10 @@ interface Props {
   h3Extruded?: boolean;
   selectedH3Index?: string | null;
   onSelectH3Index?: (idx: string | null) => void;
-  onH3MetaChange?: (meta: { resolution: number; count: number; hexAreaKm2: number; hexEdgeKm: number }) => void;
+  onH3MetaChange?: (meta: { resolution: number; count: number; hexAreaKm2: number; hexEdgeKm: number; loading?: boolean }) => void;
+  suppressHoverTooltip?: boolean;
+  onResetStateView?: () => void;
+  onMapError?: (msg: string) => void;
   tours?: AerialTour[];
   activeTourId?: string | null;
   onStartTour?: (tourId: string) => void;
@@ -105,237 +109,14 @@ function rgbToCss(rgba: [number, number, number, number]): string {
   return `rgb(${rgba[0]}, ${rgba[1]}, ${rgba[2]})`;
 }
 
-function buildDemSourceSpec(maptilerKey: string): maplibregl.SourceSpecification {
-  return maptilerKey
-    ? {
-        type: "raster-dem",
-        tiles: [`https://api.maptiler.com/tiles/terrain-rgb-v2/{z}/{x}/{y}.webp?key=${maptilerKey}`],
-        tileSize: 256,
-        encoding: "mapbox",
-        maxzoom: 14,
-      }
-    : {
-        type: "raster-dem",
-        tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
-        tileSize: 256,
-        encoding: "terrarium",
-        maxzoom: 15,
-      };
-}
-
-function getHillshadePaint(
-  mode: BasemapMode,
-  theme: "dark" | "light",
-): maplibregl.HillshadeLayerSpecification["paint"] {
-  if (mode === "obsidian" && theme === "light") {
-    return {
-      "hillshade-exaggeration": 0.48,
-      "hillshade-illumination-direction": 315,
-      "hillshade-shadow-color": "#7C8EA6",
-      "hillshade-highlight-color": "#FFFFFF",
-      "hillshade-accent-color": "#CBD5E1",
-    };
-  }
-  if (mode === "obsidian") {
-    return {
-      "hillshade-exaggeration": 0.55,
-      "hillshade-illumination-direction": 315,
-      "hillshade-shadow-color": "#020617",
-      "hillshade-highlight-color": "#64748B",
-      "hillshade-accent-color": "#1E293B",
-    };
-  }
-  if (mode === "terrain") {
-    return {
-      "hillshade-exaggeration": 0.42,
-      "hillshade-illumination-direction": 315,
-      "hillshade-shadow-color": "#64748B",
-      "hillshade-highlight-color": "#FFFFFF",
-      "hillshade-accent-color": "#94A3B8",
-    };
-  }
-  return {
-    "hillshade-exaggeration": 0.24,
-    "hillshade-illumination-direction": 315,
-    "hillshade-shadow-color": "#0F172A",
-    "hillshade-highlight-color": "#F8FAFC",
-    "hillshade-accent-color": "#334155",
-  };
-}
-
-function getSkySpec(theme: "dark" | "light"): maplibregl.SkySpecification {
-  return theme === "light"
-    ? {
-        "sky-color": "#DCE8F5",
-        "sky-horizon-blend": 0.45,
-        "horizon-color": "#F5F7FA",
-        "horizon-fog-blend": 0.5,
-        "fog-color": "#F5F7FA",
-        "fog-ground-blend": 0.45,
-      }
-    : {
-        "sky-color": "#0B1220",
-        "sky-horizon-blend": 0.4,
-        "horizon-color": "#1E293B",
-        "horizon-fog-blend": 0.5,
-        "fog-color": "#0F172A",
-        "fog-ground-blend": 0.45,
-      };
-}
-
-function buildMapStyle(
-  mode: BasemapMode,
-  maptilerKeyOverride?: string,
-  theme: "dark" | "light" = "light",
-  terrain3dEnabled = true,
-  terrainExaggeration = 1.5,
-): maplibregl.StyleSpecification {
-  const maptilerKey = (maptilerKeyOverride ?? import.meta.env.VITE_MAPTILER_KEY ?? "").trim();
-  const sources: Record<string, maplibregl.SourceSpecification> = {};
-  const layers: maplibregl.LayerSpecification[] = [];
-
-  // 1. Light Vector/Raster Basemap
-  if (maptilerKey) {
-    sources.lightBase = {
-      type: "raster",
-      tiles: [`https://api.maptiler.com/maps/dataviz-light/256/{z}/{x}/{y}@2x.png?key=${maptilerKey}`],
-      tileSize: 256,
-      maxzoom: 19,
-    };
-    sources.darkBase = {
-      type: "raster",
-      tiles: [`https://api.maptiler.com/maps/dataviz-dark/256/{z}/{x}/{y}@2x.png?key=${maptilerKey}`],
-      tileSize: 256,
-      maxzoom: 19,
-    };
-  } else {
-    sources.lightBase = {
-      type: "raster",
-      tiles: ["https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}"],
-      tileSize: 256,
-      maxzoom: 16,
-    };
-    sources.lightRef = {
-      type: "raster",
-      tiles: ["https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}"],
-      tileSize: 256,
-      maxzoom: 16,
-    };
-    sources.darkBase = {
-      type: "raster",
-      tiles: ["https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"],
-      tileSize: 256,
-      maxzoom: 16,
-    };
-    sources.darkRef = {
-      type: "raster",
-      tiles: ["https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}"],
-      tileSize: 256,
-      maxzoom: 16,
-    };
-  }
-
-  // 2. Always-available HD Satellite (ArcGIS World Imagery) & Shaded Topographic (ArcGIS World Topo)
-  sources.satImagery = {
-    type: "raster",
-    tiles: ["https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
-    tileSize: 256,
-    maxzoom: 19,
-  };
-  sources.satLabels = {
-    type: "raster",
-    tiles: ["https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"],
-    tileSize: 256,
-    maxzoom: 19,
-  };
-  sources.topoBase = {
-    type: "raster",
-    tiles: ["https://services.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}"],
-    tileSize: 256,
-    maxzoom: 19,
-  };
-
-  const showLight = mode === "obsidian" && theme === "light";
-  const showDark = mode === "obsidian" && theme === "dark";
-  const showSat = mode === "satellite";
-  const showTopo = mode === "terrain";
-
-  layers.push({
-    id: "base-light-layer",
-    type: "raster",
-    source: "lightBase",
-    layout: { visibility: showLight ? "visible" : "none" },
-  });
-  if (sources.lightRef) {
-    layers.push({
-      id: "base-light-ref-layer",
-      type: "raster",
-      source: "lightRef",
-      layout: { visibility: showLight ? "visible" : "none" },
-      paint: { "raster-opacity": 0.78 },
-    });
-  }
-
-  layers.push({
-    id: "base-dark-layer",
-    type: "raster",
-    source: "darkBase",
-    layout: { visibility: showDark ? "visible" : "none" },
-    paint: maptilerKey ? {} : { "raster-brightness-max": 0.45, "raster-contrast": 0.25 },
-  });
-  if (sources.darkRef) {
-    layers.push({
-      id: "base-dark-ref-layer",
-      type: "raster",
-      source: "darkRef",
-      layout: { visibility: showDark ? "visible" : "none" },
-      paint: { "raster-opacity": 0.72 },
-    });
-  }
-
-  layers.push({
-    id: "base-sat-layer",
-    type: "raster",
-    source: "satImagery",
-    layout: { visibility: showSat ? "visible" : "none" },
-  });
-  layers.push({
-    id: "base-sat-labels-layer",
-    type: "raster",
-    source: "satLabels",
-    layout: { visibility: showSat ? "visible" : "none" },
-    paint: { "raster-opacity": 0.85 },
-  });
-  layers.push({
-    id: "base-topo-layer",
-    type: "raster",
-    source: "topoBase",
-    layout: { visibility: showTopo ? "visible" : "none" },
-  });
-
-  // Distinct DEM sources for 3D terrain displacement & architectural hillshade relief
-  sources.terrainDem = buildDemSourceSpec(maptilerKey);
-  sources.hillshadeDem = buildDemSourceSpec(maptilerKey);
-
-  layers.push({
-    id: "terrain-hillshade",
-    type: "hillshade",
-    source: "hillshadeDem",
-    layout: {
-      visibility: terrain3dEnabled && terrainExaggeration > 0 ? "visible" : "none",
-    },
-    paint: getHillshadePaint(mode, theme),
-  });
-
-  return {
-    version: 8,
-    sources,
-    layers,
-    sky: getSkySpec(theme),
-    ...(terrain3dEnabled && terrainExaggeration > 0
-      ? { terrain: { source: "terrainDem", exaggeration: terrainExaggeration } }
-      : {}),
-  };
+function clampBcsBbox(bbox: [number, number, number, number] | null): [number, number, number, number] | null {
+  if (!bbox) return null;
+  const x0 = Math.max(-116.5, Math.min(bbox[0], bbox[2]));
+  const y0 = Math.max(22.0, Math.min(bbox[1], bbox[3]));
+  const x1 = Math.min(-108.5, Math.max(bbox[0], bbox[2]));
+  const y1 = Math.min(28.8, Math.max(bbox[1], bbox[3]));
+  if (x0 >= x1 || y0 >= y1) return null;
+  return [x0, y0, x1, y1];
 }
 
 export const AnalyticsMap3D: React.FC<Props> = ({
@@ -370,6 +151,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   selectedH3Index = null,
   onSelectH3Index,
   onH3MetaChange,
+  suppressHoverTooltip = false,
+  onResetStateView,
+  onMapError,
   tours,
   activeTourId,
   onStartTour,
@@ -402,6 +186,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   const onInspectLocationRef = useRef(onInspectLocation);
   const onSelectH3IndexRef = useRef(onSelectH3Index);
   const onH3MetaChangeRef = useRef(onH3MetaChange);
+  const onMapErrorRef = useRef(onMapError);
   const phaseRef = useRef<AretianPhase>(phase);
   const terrainActiveRef = useRef<boolean>(terrain3dEnabled && terrainExaggeration > 0);
   const tilesetErrorRef = useRef<boolean>(false);
@@ -439,6 +224,14 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   useEffect(() => {
     onH3MetaChangeRef.current = onH3MetaChange;
   }, [onH3MetaChange]);
+
+  useEffect(() => {
+    onMapErrorRef.current = onMapError;
+  }, [onMapError]);
+
+  useEffect(() => {
+    if (suppressHoverTooltip) setHoverInfo(null);
+  }, [suppressHoverTooltip]);
 
   useEffect(() => {
     terrainActiveRef.current = terrain3dEnabled && terrainExaggeration > 0;
@@ -567,6 +360,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   }, [layers, geoCache]);
 
   // Fetch Uber H3 hexagonal grid when enabled
+  const lastH3MetaRef = useRef<{ resolution: number; count: number; hexAreaKm2: number; hexEdgeKm: number } | null>(null);
   useEffect(() => {
     if (!layers.h3Grid) {
       abortH3Ref.current?.abort();
@@ -576,25 +370,45 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     abortH3Ref.current?.abort();
     const ctrl = new AbortController();
     abortH3Ref.current = ctrl;
-    const bboxArg = resolvedH3Res >= 8 ? viewportBbox : null;
+    const rawBbox = resolvedH3Res >= 8 ? clampBcsBbox(viewportBbox) : null;
+    const prevMeta = lastH3MetaRef.current;
+    onH3MetaChangeRef.current?.({
+      resolution: resolvedH3Res,
+      count: prevMeta?.resolution === resolvedH3Res ? prevMeta.count : 0,
+      hexAreaKm2: prevMeta?.resolution === resolvedH3Res ? prevMeta.hexAreaKm2 : 0,
+      hexEdgeKm: prevMeta?.resolution === resolvedH3Res ? prevMeta.hexEdgeKm : 0,
+      loading: true,
+    });
     TwinAPI.getH3Grid(
       {
         resolution: resolvedH3Res,
-        bbox: bboxArg,
+        bbox: rawBbox,
         limit: resolvedH3Res === 9 ? 3500 : 5000,
       },
       ctrl.signal,
     )
       .then((res) => {
-        setH3Cells(res.cells || []);
-        onH3MetaChangeRef.current?.({
+        const meta = {
           resolution: res.resolution,
           count: res.count,
           hexAreaKm2: res.hex_avg_area_km2,
           hexEdgeKm: res.hex_avg_edge_km,
-        });
+        };
+        lastH3MetaRef.current = meta;
+        setH3Cells(res.cells || []);
+        onH3MetaChangeRef.current?.({ ...meta, loading: false });
       })
-      .catch(() => {});
+      .catch((err) => {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        onH3MetaChangeRef.current?.({
+          resolution: resolvedH3Res,
+          count: lastH3MetaRef.current?.count ?? 0,
+          hexAreaKm2: lastH3MetaRef.current?.hexAreaKm2 ?? 0,
+          hexEdgeKm: lastH3MetaRef.current?.hexEdgeKm ?? 0,
+          loading: false,
+        });
+        onMapErrorRef.current?.(isEn ? "Failed to load Uber H3 grid" : "Error al cargar malla Uber H3");
+      });
     return () => {
       ctrl.abort();
     };
@@ -621,7 +435,12 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           setBuildings(res.buildings);
           setLoadingBuildings(false);
         })
-        .catch(() => setLoadingBuildings(false));
+        .catch((err) => {
+          setLoadingBuildings(false);
+          if ((err as { name?: string })?.name !== "AbortError") {
+            onMapErrorRef.current?.(isEn ? "Failed to load 3D buildings" : "Error al cargar edificios 3D");
+          }
+        });
     } else if (z < 11.8) {
       setBuildings([]);
     }
@@ -632,25 +451,38 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       abortZoneRef.current = zctrl;
       TwinAPI.getZoning(bbox, 3000, zctrl.signal)
         .then((res) => setZoning(res.parcels))
-        .catch(() => {});
+        .catch((err) => {
+          if ((err as { name?: string })?.name !== "AbortError") {
+            onMapErrorRef.current?.(isEn ? "Failed to load PMDU zoning" : "Error al cargar zonificación");
+          }
+        });
     } else {
       setZoning([]);
     }
   }, []);
 
+  const prevCameraTargetRef = useRef<CameraPreset | null>(cameraTarget);
+
   // Initialize MapLibre + MapboxOverlay once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
+    let disposed = false;
+    const initCam = cameraTarget;
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: buildMapStyle(basemapMode, maptilerKey, theme, terrain3dEnabled, terrainExaggeration),
-      center: [-111.55, 25.15],
-      zoom: 6.6,
-      pitch: 48,
-      bearing: -14,
+      center: initCam ? [initCam.lon, initCam.lat] : [-111.55, 25.15],
+      zoom: initCam ? initCam.zoom : 6.6,
+      pitch: initCam ? (initCam.pitch ?? 48) : 48,
+      bearing: initCam ? (initCam.bearing ?? -14) : -14,
       maxPitch: 75,
       antialias: true,
+      attributionControl: false,
     });
+    map.addControl(
+      new maplibregl.AttributionControl({ compact: true, customAttribution: "BCS2050" }),
+      "bottom-right",
+    );
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
 
     const overlay = new MapboxOverlay({
@@ -661,27 +493,36 @@ export const AnalyticsMap3D: React.FC<Props> = ({
 
     let timer: number | null = null;
     let elevRaf: number | null = null;
+    let styleRaf: number | null = null;
     const onMoveEnd = () => {
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
+        if (disposed) return;
         fetchViewportFeatures(map);
         setLiveElevationM(queryRealElevationRef.current(map, map.getCenter()));
       }, 200);
     };
     map.on("style.load", () => {
-      setStyleVersion((v) => v + 1);
+      if (styleRaf !== null) window.cancelAnimationFrame(styleRaf);
+      styleRaf = window.requestAnimationFrame(() => {
+        styleRaf = null;
+        if (!disposed) setStyleVersion((v) => v + 1);
+      });
     });
     map.on("load", () => {
+      if (disposed) return;
       fetchViewportFeatures(map);
       setLiveElevationM(queryRealElevationRef.current(map, map.getCenter()));
     });
     map.on("idle", () => {
+      if (disposed) return;
       setLiveElevationM((prev) => prev ?? queryRealElevationRef.current(map, map.getCenter()));
     });
     map.on("mousemove", (ev) => {
-      if (elevRaf !== null) return;
+      if (elevRaf !== null || disposed) return;
       elevRaf = window.requestAnimationFrame(() => {
         elevRaf = null;
+        if (disposed) return;
         const elev = queryRealElevationRef.current(map, ev.lngLat);
         if (elev !== null) {
           setLiveElevationM(elev);
@@ -702,7 +543,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
         return;
       }
       window.setTimeout(() => {
-        if (Date.now() - lastInspectHandledAtRef.current < 90) return;
+        if (disposed || Date.now() - lastInspectHandledAtRef.current < 90) return;
         const elev = queryRealElevationRef.current(map, ev.lngLat);
         lastInspectHandledAtRef.current = Date.now();
         onInspectLocationRef.current(ev.lngLat.lng, ev.lngLat.lat, null, null, elev);
@@ -713,8 +554,16 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     overlayRef.current = overlay;
 
     return () => {
+      disposed = true;
       if (timer) window.clearTimeout(timer);
       if (elevRaf !== null) window.cancelAnimationFrame(elevRaf);
+      if (styleRaf !== null) window.cancelAnimationFrame(styleRaf);
+      try {
+        if (map.isMoving()) map.stop();
+        map.removeControl(overlay);
+      } catch {
+        // Ignore teardown race during view engine swap
+      }
       map.remove();
       mapRef.current = null;
       overlayRef.current = null;
@@ -768,14 +617,25 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       if (typeof map.setSky === "function") {
         map.setSky(getSkySpec(theme));
       }
-      map.triggerRepaint();
+    };
+
+    let rafId: number | null = null;
+    const scheduleSync = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (mapRef.current === map) syncVisibility();
+      });
     };
 
     if (map.isStyleLoaded()) {
-      syncVisibility();
+      scheduleSync();
     } else {
-      map.once("style.load", syncVisibility);
+      map.once("style.load", scheduleSync);
     }
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [basemapMode, theme, styleVersion]);
 
   // Dismiss Tours / Cities popovers on outside click or Escape
@@ -808,37 +668,68 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    let rafId: number | null = null;
     const applyTerrain = () => {
-      if (!map.getSource("terrainDem")) return;
-      const active = terrain3dEnabled && terrainExaggeration > 0;
-      map.setTerrain(active ? { source: "terrainDem", exaggeration: terrainExaggeration } : null);
-      if (map.getLayer("terrain-hillshade")) {
-        map.setLayoutProperty("terrain-hillshade", "visibility", active ? "visible" : "none");
-      }
-      setLiveElevationM(queryRealElevation(map, map.getCenter()));
-      if (active) {
-        fetchViewportFeatures(map);
-      }
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (mapRef.current !== map || !map.getSource("terrainDem")) return;
+        const active = terrain3dEnabled && terrainExaggeration > 0;
+        const curTerrain = map.getTerrain();
+        const nextTerrain = active ? { source: "terrainDem", exaggeration: terrainExaggeration } : null;
+        if ((curTerrain?.exaggeration ?? null) !== (nextTerrain?.exaggeration ?? null)) {
+          map.setTerrain(nextTerrain);
+        }
+        if (map.getLayer("terrain-hillshade")) {
+          map.setLayoutProperty("terrain-hillshade", "visibility", active ? "visible" : "none");
+        }
+        setLiveElevationM(queryRealElevation(map, map.getCenter()));
+        if (active) {
+          fetchViewportFeatures(map);
+        }
+      });
     };
     if (map.isStyleLoaded()) {
       applyTerrain();
     } else {
       map.once("style.load", applyTerrain);
     }
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [terrain3dEnabled, terrainExaggeration, styleVersion, fetchViewportFeatures, queryRealElevation]);
 
-  // Smooth camera flights
+  // Smooth camera flights (skip redundant initial target and defer until style ready to prevent re-entrant run error)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !cameraTarget) return;
-    map.flyTo({
-      center: [cameraTarget.lon, cameraTarget.lat],
-      zoom: cameraTarget.zoom,
-      pitch: cameraTarget.pitch ?? 55,
-      bearing: cameraTarget.bearing ?? -18,
-      duration: 1200,
-      essential: true,
-    });
+    if (prevCameraTargetRef.current === cameraTarget) return;
+    prevCameraTargetRef.current = cameraTarget;
+    let rafId: number | null = null;
+    const triggerFly = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        if (mapRef.current !== map) return;
+        if (map.isMoving()) map.stop();
+        map.flyTo({
+          center: [cameraTarget.lon, cameraTarget.lat],
+          zoom: cameraTarget.zoom,
+          pitch: cameraTarget.pitch ?? 55,
+          bearing: cameraTarget.bearing ?? -18,
+          duration: 1100,
+          essential: true,
+        });
+      });
+    };
+    if (map.isStyleLoaded()) {
+      triggerFly();
+    } else {
+      map.once("load", triggerFly);
+    }
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
   }, [cameraTarget]);
 
   // InfraWorks / Lumion-style aerial urban planning fly-through sequence
@@ -865,8 +756,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
         return;
       }
       const wp = tour.waypoints[idx];
-      const dur = wp.duration_ms ?? 5200;
+      const dur = idx === 0 ? Math.min(2400, wp.duration_ms ?? 3000) : wp.duration_ms ?? 4800;
       setTourStepTitle(wp.title);
+      if (map.isMoving()) map.stop();
       map.flyTo({
         center: [wp.lon, wp.lat],
         zoom: wp.zoom,
@@ -1298,7 +1190,11 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           elevationScale: 1,
           getHexagon: (d) => d.h3_index,
           getFillColor: (d) => {
-            const rawVal = Number(d[activeMetric] ?? 0);
+            const agebDelta = d.dominant_ageb ? deltas[d.dominant_ageb] : undefined;
+            const rawVal =
+              activeMetric === "solar_mw" && agebDelta?.projected_solar_mw
+                ? Number(d.solar_mw || 0) + agebDelta.projected_solar_mw * 0.45
+                : Number(d[activeMetric] ?? 0);
             const scaledVal = rawVal / cumulativeScale;
             const alpha = buildingsVisible ? 55 : extrudeH3 ? 148 : 88;
             return interpolateMetricColor(scaledVal, metricMeta, alpha, colorblindSafe);
@@ -1313,17 +1209,22 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           lineWidthMinPixels: 1,
           getElevation: (d) => {
             if (!extrudeH3) return 0;
-            const rawVal = Number(d[activeMetric] ?? 0);
+            const agebDelta = d.dominant_ageb ? deltas[d.dominant_ageb] : undefined;
+            const simBoost = phase === "scenarios" && agebDelta ? agebDelta.height_multiplier : 1.0;
+            const rawVal =
+              activeMetric === "solar_mw" && phase === "scenarios" && agebDelta?.projected_solar_mw
+                ? Number(d.solar_mw || 0) + agebDelta.projected_solar_mw * 0.45
+                : Number(d[activeMetric] ?? 0);
             const scaledVal = rawVal / cumulativeScale;
             const norm = Math.max(0.06, Math.min(1.0, scaledVal / Math.max(1, metricMeta.maxValue)));
-            return norm * elevMultiplier * extrusionScale;
+            return norm * elevMultiplier * extrusionScale * simBoost;
           },
           pickable: true,
           autoHighlight: true,
           highlightColor: [88, 86, 214, 150],
           updateTriggers: {
-            getFillColor: [activeMetric, buildingsVisible, extrudeH3, colorblindSafe, resolvedH3Res],
-            getElevation: [activeMetric, extrusionScale, extrudeH3, resolvedH3Res],
+            getFillColor: [activeMetric, buildingsVisible, extrudeH3, colorblindSafe, resolvedH3Res, phase, simulation],
+            getElevation: [activeMetric, extrusionScale, extrudeH3, resolvedH3Res, phase, simulation],
             getLineColor: [selectedH3Index, theme],
             getLineWidth: [selectedH3Index],
           },
@@ -2673,10 +2574,10 @@ export const AnalyticsMap3D: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Hover Tooltip (Clamped Inside Canvas & Away from Sidebars) */}
-      {hoverInfo && (
+      {/* Hover Tooltip (Below Sidebars & Sheets, Hidden When Overlays Active) */}
+      {hoverInfo && !suppressHoverTooltip && (
         <div
-          className="hig-glass-popover pointer-events-none fixed z-40 max-w-[270px] rounded-2xl px-3.5 py-2.5 text-[11.5px]"
+          className="hig-glass-popover pointer-events-none fixed z-10 max-w-[270px] rounded-2xl px-3.5 py-2.5 text-[11.5px]"
           style={{
             left: Math.max(
               16,
@@ -2713,9 +2614,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           onClick={() => {
             const m = mapRef.current;
             if (!m) return;
-            const nextFlat = !isPitchFlat;
-            setIsPitchFlat(nextFlat);
-            m.easeTo({ pitch: nextFlat ? 0 : 52, duration: 550 });
+            setIsPitchFlat(false);
+            if (m.isMoving()) m.stop();
+            m.easeTo({ pitch: !isPitchFlat ? 0 : 52, duration: 550 });
           }}
           aria-pressed={!isPitchFlat}
           aria-label={isEn ? "Toggle 2D / 3D camera tilt" : "Alternar inclinación 2D / 3D"}
@@ -2728,9 +2629,12 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           type="button"
           onClick={() => {
             const m = mapRef.current;
-            if (!m) return;
-            setIsPitchFlat(false);
-            m.flyTo({ center: [-111.55, 25.15], zoom: 6.6, pitch: 48, bearing: -14, duration: 1000 });
+            if (m) {
+              setIsPitchFlat(false);
+              if (m.isMoving()) m.stop();
+              m.flyTo({ center: [-111.55, 25.15], zoom: 6.6, pitch: 48, bearing: -14, duration: 1000 });
+            }
+            onResetStateView?.();
           }}
           aria-label={isEn ? "Reset view to all of Baja California Sur" : "Restablecer vista estatal BCS"}
           title={isEn ? "Reset Statewide View" : "Vista Estatal BCS"}
@@ -2740,9 +2644,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
         </button>
       </div>
 
-      {/* Desktop Active Layer Legend Pill (Bottom-Left) */}
+      {/* Desktop Active Layer Legend Pill (Above Bottom Dock — Zero Collision) */}
       <div
-        className={`hidden md:block pointer-events-auto absolute bottom-4 z-20 transition-all ${
+        className={`hidden md:block pointer-events-auto absolute bottom-[62px] z-20 transition-all ${
           leftSidebarOpen ? "left-[324px]" : "left-4"
         }`}
       >
@@ -2855,7 +2759,11 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       </div>
 
       {/* Bottom Floating HIG Dynamic Island Telemetry & Quick Actions */}
-      <div className="hig-glass-toolbar pointer-events-auto absolute max-sm:bottom-3 max-sm:left-2.5 max-sm:right-[62px] sm:bottom-4 sm:left-1/2 sm:max-w-[calc(100vw-240px)] sm:-translate-x-1/2 max-sm:px-3 sm:px-3.5 z-20 flex items-center justify-between sm:justify-center gap-2 rounded-full max-sm:min-h-[44px] py-1.5 text-[11.5px] whitespace-nowrap">
+      <div
+        className={`hig-glass-toolbar pointer-events-auto absolute max-sm:bottom-3 max-sm:left-2.5 max-sm:right-[62px] sm:bottom-4 ${
+          leftSidebarOpen && rightSidebarOpen ? "sm:left-[calc(50%-44px)]" : "sm:left-1/2"
+        } sm:max-w-[calc(100vw-240px)] sm:-translate-x-1/2 max-sm:px-3 sm:px-3.5 z-20 flex items-center justify-between sm:justify-center gap-2 rounded-full max-sm:min-h-[44px] py-1.5 text-[11.5px] whitespace-nowrap transition-all`}
+      >
         <span className="flex items-center gap-1.5 font-mono-num text-[var(--hig-ink-2)] shrink-0">
           <Compass className="h-3.5 w-3.5 text-[var(--hig-accent)]" aria-hidden="true" />
           Z {zoom.toFixed(1)}

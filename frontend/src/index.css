@@ -60,8 +60,9 @@ html[data-theme="dark"] {
   --hig-tooltip-bg: rgba(24, 24, 28, 0.95);
 }
 
-html.hig-text-large {
-  font-size: 112%;
+html.hig-text-large .hig-glass-sidebar,
+html.hig-text-large .hig-glass-popover {
+  zoom: 1.07;
 }
 
 body {
@@ -263,21 +264,6 @@ body {
   background: var(--hig-ink-3);
 }
 
-@media (max-width: 639px) {
-  .maplibregl-ctrl-bottom-right {
-    bottom: 12px !important;
-    right: 10px !important;
-  }
-  .maplibregl-ctrl-group button {
-    width: 44px !important;
-    height: 44px !important;
-  }
-  .maplibregl-ctrl-attrib-button {
-    width: 32px !important;
-    height: 32px !important;
-  }
-}
-
 /* Frosted HIG styling for MapLibre navigation & attribution controls */
 .maplibregl-ctrl-bottom-right {
   bottom: 16px !important;
@@ -304,7 +290,16 @@ body {
     width: 44px !important;
     height: 44px !important;
     background-position: center !important;
+    background-repeat: no-repeat !important;
+    background-size: 22px 22px !important;
   }
+}
+
+.cesium-widget-credits {
+  bottom: 58px !important;
+  left: 12px !important;
+  opacity: 0.65;
+  font-size: 9px !important;
 }
 
 .maplibregl-ctrl-group {
@@ -351,11 +346,6 @@ html[data-theme="dark"] .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
 
 .maplibregl-ctrl-attrib a {
   color: var(--hig-ink) !important;
-}
-
-.cesium-widget-credits {
-  opacity: 0.55;
-  font-size: 9px !important;
 }
 
 /* WCAG 2.1 AA Keyboard Focus & Skip Navigation */

@@ -75,7 +75,8 @@ interface Props {
   onLanguageChange: (lang: "es" | "en") => void;
   onFlyTo?: (cam: CameraPreset) => void;
   onBeforeOpenPopover?: () => void;
-  onTrackTarget?: (lon: number, lat: number, elevM: number | null, label: string) => void;
+  onTrackTarget?: (lon: number, lat: number, elevM: number | null, label: string, detail?: string, mode?: "air" | "marine") => void;
+  onOpenExportModal?: () => void;
 }
 
 export const TopCommandBar: React.FC<Props> = ({
@@ -121,6 +122,7 @@ export const TopCommandBar: React.FC<Props> = ({
   onFlyTo,
   onBeforeOpenPopover,
   onTrackTarget,
+  onOpenExportModal,
 }) => {
   void _phase;
   void _onPhaseChange;
@@ -386,7 +388,7 @@ export const TopCommandBar: React.FC<Props> = ({
           </button>
 
           {livePopoverOpen && (
-            <div className="hig-glass-popover absolute right-0 top-12 z-50 w-84 max-w-[calc(100vw-24px)] rounded-[22px] p-3.5 text-left whitespace-normal">
+            <div className="hig-glass-popover fixed right-4 top-[72px] max-sm:left-2.5 max-sm:right-2.5 max-sm:top-[74px] z-50 w-84 max-sm:w-auto max-w-[calc(100vw-20px)] rounded-[22px] p-3.5 text-left whitespace-normal">
               <div className="mb-2.5 flex items-center justify-between border-b border-[var(--hig-divider)] pb-2.5">
                 <div className="flex items-center gap-2">
                   <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--hig-accent)]/15 text-[var(--hig-cyan)]">
@@ -456,7 +458,14 @@ export const TopCommandBar: React.FC<Props> = ({
                       onClick={() => {
                         const cam = { lon: a.lon, lat: a.lat, zoom: 9.8, pitch: 52, bearing: -12 };
                         onFlyTo(cam);
-                        onTrackTarget?.(a.lon, a.lat, Math.round(a.altitude_m || 0), a.callsign || a.icao24);
+                        onTrackTarget?.(
+                          a.lon,
+                          a.lat,
+                          Math.round(a.altitude_m || 0),
+                          a.callsign || a.icao24,
+                          `${Math.round(a.altitude_m || 0)} m · ${a.speed_kt ?? 0} kt · ${a.country || "ADS-B"}`,
+                          "air",
+                        );
                         setLivePopoverOpen(false);
                       }}
                       className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-left text-[10.5px] hover:bg-[var(--hig-pill-hover)] cursor-pointer"
@@ -477,7 +486,14 @@ export const TopCommandBar: React.FC<Props> = ({
                       onClick={() => {
                         const cam = { lon: v.lon, lat: v.lat, zoom: 10.2, pitch: 48, bearing: -12 };
                         onFlyTo(cam);
-                        onTrackTarget?.(v.lon, v.lat, 0, v.name || v.mmsi);
+                        onTrackTarget?.(
+                          v.lon,
+                          v.lat,
+                          0,
+                          v.name || v.mmsi,
+                          `${v.sog ?? 0} kt · ${v.type || "Vessel"} · MMSI ${v.mmsi}`,
+                          "marine",
+                        );
                         setLivePopoverOpen(false);
                       }}
                       className="flex w-full items-center justify-between gap-2 rounded-xl px-2 py-1.5 text-left text-[10.5px] hover:bg-[var(--hig-pill-hover)] cursor-pointer"
@@ -594,8 +610,11 @@ export const TopCommandBar: React.FC<Props> = ({
                   <div className="ios-segmented flex items-center">
                     <button
                       type="button"
-                      onClick={() => onViewModeChange("citizen")}
-                      className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-medium cursor-pointer ${
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        onViewModeChange("citizen");
+                      }}
+                      className={`rounded-full px-2.5 py-0.5 max-sm:min-h-[38px] text-[10.5px] font-medium cursor-pointer ${
                         viewMode === "citizen" ? "bg-[#30D158] text-[#050507] font-semibold" : "text-[var(--hig-ink-2)]"
                       }`}
                     >
@@ -603,8 +622,11 @@ export const TopCommandBar: React.FC<Props> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onViewModeChange("technical")}
-                      className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-medium cursor-pointer ${
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        onViewModeChange("technical");
+                      }}
+                      className={`rounded-full px-2.5 py-0.5 max-sm:min-h-[38px] text-[10.5px] font-medium cursor-pointer ${
                         viewMode === "technical" ? "ios-segment-active font-semibold" : "text-[var(--hig-ink-2)]"
                       }`}
                     >
@@ -618,8 +640,11 @@ export const TopCommandBar: React.FC<Props> = ({
                   <div className="ios-segmented flex items-center">
                     <button
                       type="button"
-                      onClick={() => onEngineModeChange("deck3d")}
-                      className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium cursor-pointer ${
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        onEngineModeChange("deck3d");
+                      }}
+                      className={`rounded-full px-2 py-0.5 max-sm:min-h-[38px] text-[10.5px] font-medium cursor-pointer ${
                         engineMode === "deck3d" ? "ios-segment-active font-semibold" : "text-[var(--hig-ink-2)]"
                       }`}
                     >
@@ -627,14 +652,63 @@ export const TopCommandBar: React.FC<Props> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onEngineModeChange("cesium3d")}
-                      className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium cursor-pointer ${
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        onEngineModeChange("cesium3d");
+                      }}
+                      className={`rounded-full px-2 py-0.5 max-sm:min-h-[38px] text-[10.5px] font-medium cursor-pointer ${
                         engineMode === "cesium3d" ? "ios-segment-active font-semibold" : "text-[var(--hig-ink-2)]"
                       }`}
                     >
                       {isEn ? "Globe" : "Globo"}
                     </button>
                   </div>
+                </div>
+
+                {/* Mobile Feature Parity: Live Ops Summary, 3D Aerial Tours & CAD/BIM/H3 Export */}
+                <div className="md:hidden pt-1 border-t border-[var(--hig-divider)] space-y-1.5">
+                  <div className="flex items-center justify-between text-[10.5px] text-[var(--hig-ink-2)]">
+                    <span className="font-medium">{isEn ? "Live Traffic & Weather" : "Tráfico y Clima Vivo"}</span>
+                    <span className="font-mono-num text-[10px] text-[var(--hig-ink)]">
+                      {liveTelemetry?.weather?.la_paz?.temp_c != null ? `${Math.round(liveTelemetry.weather.la_paz.temp_c)}°C · ` : ""}
+                      {airCount} {isEn ? "air" : "vuelos"} · {marineCount} AIS
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {(tours && tours.length > 0
+                      ? tours
+                      : [
+                          { id: "el_tezal", short_label: "El Tezal Flight" },
+                          { id: "la_paz_malecon", short_label: "La Paz Tour" },
+                          { id: "loreto_bahia", short_label: "Loreto Tour" },
+                        ]
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          setSettingsOpen(false);
+                          onStartTour?.(t.id);
+                        }}
+                        className="ios-pill min-h-[36px] px-2.5 py-1 text-[10px] font-semibold text-[#BF5AF2] cursor-pointer"
+                      >
+                        ▶ {t.short_label || t.id}
+                      </button>
+                    ))}
+                  </div>
+                  {onOpenExportModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        onOpenExportModal();
+                      }}
+                      className="flex w-full min-h-[38px] items-center justify-between rounded-xl bg-[#FF9F0A]/15 px-3 py-1.5 text-[11px] font-semibold text-[var(--hig-amber)] cursor-pointer"
+                    >
+                      <span>{isEn ? "CAD / BIM / UE5 & H3 Exporter" : "Exportador CAD / BIM / H3"}</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
 
                 {engineMode === "deck3d" && (

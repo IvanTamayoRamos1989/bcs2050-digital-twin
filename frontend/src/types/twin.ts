@@ -314,6 +314,15 @@ export interface InspectResponse {
   nearest_substation: { name: string; voltage: string; distance_km: number } | null;
 }
 
+export interface TrackedTarget {
+  mode: "air" | "marine";
+  label: string;
+  lon: number;
+  lat: number;
+  elevM: number | null;
+  detail: string;
+}
+
 export interface VvuqMetadata {
   standard: string;
   engine_family: string;

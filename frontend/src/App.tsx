@@ -43,6 +43,7 @@ import type {
   RecommendationsResponse,
   SensorThingRecord,
   SimulationResponse,
+  TrackedTarget,
   ViewMode,
 } from "./types/twin";
 
@@ -128,7 +129,9 @@ export const App: React.FC = () => {
   const [h3Extruded, setH3Extruded] = useState<boolean>(true);
   const [activeH3Resolution, setActiveH3Resolution] = useState<number>(6);
   const [h3Stats, setH3Stats] = useState<{ count: number; hexAreaKm2: number; hexEdgeKm: number } | null>(null);
+  const [h3Loading, setH3Loading] = useState<boolean>(false);
   const [selectedH3Index, setSelectedH3Index] = useState<string | null>(null);
+  const [trackedTarget, setTrackedTarget] = useState<TrackedTarget | null>(null);
   const [terrain3dEnabled, setTerrain3dEnabled] = useState<boolean>(true);
   const [terrainExaggeration, setTerrainExaggeration] = useState<number>(1.5);
 
@@ -293,7 +296,7 @@ export const App: React.FC = () => {
       .then((res) => {
         setOverview(res);
       })
-      .catch(() => {});
+      .catch((err) => console.warn("Overview fetch error:", err));
     TwinAPI.getClientConfig()
       .then((cfg) => {
         setClientConfig((prev) => ({
@@ -302,21 +305,23 @@ export const App: React.FC = () => {
           maptiler_key: cfg.maptiler_key || prev.maptiler_key,
         }));
       })
-      .catch(() => {});
+      .catch((err) => console.warn("Client config fetch error:", err));
     TwinAPI.getTours()
       .then((res) => {
         setTours(res.tours || []);
         setCorridors(res.corridors || {});
       })
-      .catch(() => {});
+      .catch((err) => console.warn("Tours fetch error:", err));
     refreshParticipationPins();
     const fetchLiveSummary = () => {
-      TwinAPI.getLiveTelemetry().then(setLiveTelemetry).catch(() => {});
+      TwinAPI.getLiveTelemetry()
+        .then(setLiveTelemetry)
+        .catch((err) => console.warn("Live telemetry fetch error:", err));
     };
     const fetchSensors = () => {
       TwinAPI.getSensorThings()
         .then((res) => setSensorThings(res.value || []))
-        .catch(() => {});
+        .catch((err) => console.warn("SensorThings fetch error:", err));
     };
     fetchLiveSummary();
     fetchSensors();
@@ -334,7 +339,7 @@ export const App: React.FC = () => {
     const t = window.setTimeout(() => {
       TwinAPI.computeGoalGap({ scope_id: scopeId, ...goalTargets, language })
         .then(setGoalGap)
-        .catch(() => {});
+        .catch((err) => console.warn("Goal gap compute error:", err));
     }, 120);
     return () => window.clearTimeout(t);
   }, [phase, scopeId, goalTargets, language]);
@@ -342,26 +347,45 @@ export const App: React.FC = () => {
   // Refresh Scenario Simulation when scope, scenario, year, levers, or language change
   useEffect(() => {
     setSimLoading(true);
+    const ctrl = new AbortController();
     const t = window.setTimeout(() => {
-      TwinAPI.simulate({
-        scope_id: scopeId,
-        scenario_name: scenarioName,
-        target_year: targetYear,
-        custom_levers: Object.keys(customLevers).length > 0 ? customLevers : null,
-        language,
-      })
-        .then(setSimulation)
-        .catch(() => {})
-        .finally(() => setSimLoading(false));
+      TwinAPI.simulate(
+        {
+          scope_id: scopeId,
+          scenario_name: scenarioName,
+          target_year: targetYear,
+          custom_levers: Object.keys(customLevers).length > 0 ? customLevers : null,
+          language,
+        },
+        ctrl.signal,
+      )
+        .then((res) => {
+          if (!ctrl.signal.aborted) setSimulation(res);
+        })
+        .catch((err) => {
+          if (!ctrl.signal.aborted) console.warn("Simulation error:", err);
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setSimLoading(false);
+        });
     }, 120);
-    return () => window.clearTimeout(t);
+    return () => {
+      window.clearTimeout(t);
+      ctrl.abort();
+    };
   }, [scopeId, scenarioName, targetYear, customLevers, language]);
 
   // Refresh Recommendations when scope or language changes
   useEffect(() => {
-    TwinAPI.getRecommendations(scopeId, language)
-      .then(setRecommendations)
-      .catch(() => {});
+    const ctrl = new AbortController();
+    TwinAPI.getRecommendations(scopeId, language, ctrl.signal)
+      .then((res) => {
+        if (!ctrl.signal.aborted) setRecommendations(res);
+      })
+      .catch((err) => {
+        if (!ctrl.signal.aborted) console.warn("Recommendations error:", err);
+      });
+    return () => ctrl.abort();
   }, [scopeId, language]);
 
   const handleScopeChange = useCallback(
@@ -408,7 +432,11 @@ export const App: React.FC = () => {
       buildingPk?: number | null,
       agebCvegeo?: string | null,
       terrainElevM?: number | null,
+      preserveTrackedTarget = false,
     ) => {
+      if (!preserveTrackedTarget) {
+        setTrackedTarget(null);
+      }
       TwinAPI.inspect({ lon, lat, building_pk: buildingPk, ageb_cvegeo: agebCvegeo })
         .then((res) => {
           const resolvedElev =
@@ -424,7 +452,9 @@ export const App: React.FC = () => {
           }
           if (viewMode === "technical" && phase !== "diagnostics") setPhase("diagnostics");
         })
-        .catch(() => {});
+        .catch((err) => {
+          console.warn("Inspect failed:", err);
+        });
     },
     [phase, viewMode],
   );
@@ -495,10 +525,32 @@ export const App: React.FC = () => {
       if (target?.scope_id) {
         setScopeId(target.scope_id);
       }
+      const tourCityMap: Record<string, string> = {
+        el_tezal: "cabo_san_lucas",
+        la_paz_malecon: "la_paz",
+        loreto_bahia: "loreto",
+      };
+      if (tourCityMap[tourId]) {
+        setActiveCitySlug(tourCityMap[tourId]);
+      }
       setActiveTourId(tourId);
     },
     [tours],
   );
+
+  const handleResetStateView = useCallback(() => {
+    setActiveTourId(null);
+    setScopeId("03");
+    setActiveCitySlug("");
+    setInspection(null);
+    setTrackedTarget(null);
+    setSelectedH3Index(null);
+    setCameraTarget(
+      overview?.municipalities?.["03"]?.camera
+        ? { ...overview.municipalities["03"].camera }
+        : { lon: -111.75, lat: 25.35, zoom: 6.4, pitch: 44, bearing: -14 },
+    );
+  }, [overview]);
 
   const handleMapClickForPin = useCallback((lon: number, lat: number) => {
     setPendingPinCoords({ lon, lat });
@@ -650,12 +702,21 @@ export const App: React.FC = () => {
               onSelectH3Index={setSelectedH3Index}
               onH3MetaChange={(meta) => {
                 setActiveH3Resolution(meta.resolution);
+                setH3Loading(Boolean(meta.loading));
                 setH3Stats({
                   count: meta.count,
                   hexAreaKm2: meta.hexAreaKm2,
                   hexEdgeKm: meta.hexEdgeKm,
                 });
               }}
+              suppressHoverTooltip={
+                archOpen ||
+                participationOpen ||
+                chatOpen ||
+                (typeof window !== "undefined" && window.innerWidth < 640 && (!leftCollapsed || !rightCollapsed))
+              }
+              onResetStateView={handleResetStateView}
+              onMapError={showToast}
               tours={tours}
               activeTourId={activeTourId}
               onStartTour={handleStartTour}
@@ -693,6 +754,8 @@ export const App: React.FC = () => {
                 terrain3dEnabled={terrain3dEnabled}
                 terrainExaggeration={terrainExaggeration}
                 agebs3dMode={agebs3dMode}
+                h3Resolution={h3Resolution}
+                h3Extruded={h3Extruded}
                 layers={layers}
                 liveTelemetry={liveTelemetry}
                 colorblindSafe={colorblindSafe}
@@ -787,9 +850,37 @@ export const App: React.FC = () => {
         onLanguageChange={setLanguage}
         onFlyTo={(cam) => setCameraTarget({ ...cam })}
         onBeforeOpenPopover={handleBeforeOpenPopover}
-        onTrackTarget={(lon, lat, elevM, label) => {
+        onTrackTarget={(lon, lat, elevM, label, detail, mode) => {
+          const resolvedMode = mode || ((elevM ?? 0) > 25 ? "air" : "marine");
+          setTrackedTarget({
+            mode: resolvedMode,
+            label,
+            lon,
+            lat,
+            elevM,
+            detail: detail || "",
+          });
+          setRightCollapsed(false);
+          if (typeof window !== "undefined" && window.innerWidth < 768) {
+            setLeftCollapsed(true);
+          }
+          if (viewMode === "technical" && phase !== "diagnostics") {
+            setPhase("diagnostics");
+          }
           showToast(`${language === "en" ? "Tracking" : "Siguiendo"} · ${label}`);
-          handleInspectLocation(lon, lat, null, null, elevM);
+          const inBcsBounds =
+            lon >= -115.6 && lon <= -109.2 && lat >= 22.8 && lat <= 28.1 && (elevM ?? 0) <= 500;
+          if (inBcsBounds) {
+            handleInspectLocation(lon, lat, null, null, elevM, true);
+          } else {
+            setInspection(null);
+            setSelectedH3Index(null);
+          }
+        }}
+        onOpenExportModal={() => {
+          setArchInitialSection("cad");
+          setArchMounted(true);
+          setArchOpen(true);
         }}
       />
 
@@ -836,6 +927,7 @@ export const App: React.FC = () => {
           onToggleH3Extruded={() => setH3Extruded((v) => !v)}
           activeH3Resolution={activeH3Resolution}
           h3Stats={h3Stats}
+          h3Loading={h3Loading}
         />
 
         {/* Floating Right Panel: Citizen Plain-Language Scorecard vs 4-Phase Technical Simulator */}
@@ -865,6 +957,8 @@ export const App: React.FC = () => {
               setInspection(null);
               setSelectedH3Index(null);
             }}
+            trackedTarget={trackedTarget}
+            onClearTrackedTarget={() => setTrackedTarget(null)}
             goalTargets={goalTargets}
             onGoalTargetChange={(k, v) => setGoalTargets((prev) => ({ ...prev, [k]: v }))}
             goalGap={goalGap}

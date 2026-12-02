@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
+import { cellToBoundary } from "h3-js";
 import { Globe2, KeyRound, Layers } from "lucide-react";
 import { TwinAPI } from "../api/client";
-import type { AgebMetricKey, CameraPreset, LayerVisibility, LiveTelemetrySummary } from "../types/twin";
+import type { AgebMetricKey, CameraPreset, H3ResolutionMode, LayerVisibility, LiveTelemetrySummary } from "../types/twin";
 import { METRIC_CATALOG, interpolateMetricColor } from "../utils/colorScales";
 
 import { fmtNumber } from "../utils/formatters";
@@ -24,6 +25,8 @@ interface Props {
   terrain3dEnabled?: boolean;
   terrainExaggeration?: number;
   agebs3dMode: boolean;
+  h3Resolution?: H3ResolutionMode;
+  h3Extruded?: boolean;
   layers: LayerVisibility;
   liveTelemetry?: LiveTelemetrySummary | null;
   colorblindSafe?: boolean;
@@ -92,6 +95,8 @@ export const CesiumGlobe3D: React.FC<Props> = ({
   terrain3dEnabled = true,
   terrainExaggeration = 1.5,
   agebs3dMode,
+  h3Resolution = "auto",
+  h3Extruded = true,
   layers,
   liveTelemetry = null,
   colorblindSafe = true,
@@ -164,7 +169,7 @@ export const CesiumGlobe3D: React.FC<Props> = ({
       url: "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
       maximumLevel: 18,
     });
-    const esriLabels = new Cesium.UrlTemplateImageryProvider({
+    const crispLabels = new Cesium.UrlTemplateImageryProvider({
       url: "https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
       maximumLevel: 18,
     });
@@ -184,8 +189,8 @@ export const CesiumGlobe3D: React.FC<Props> = ({
       requestRenderMode: false,
     });
 
-    const labelLayer = viewer.imageryLayers.addImageryProvider(esriLabels);
-    labelLayer.alpha = 0.85;
+    const labelLayer = viewer.imageryLayers.addImageryProvider(crispLabels);
+    labelLayer.alpha = 0.9;
 
     viewer.scene.globe.depthTestAgainstTerrain = false;
     viewer.scene.globe.enableLighting = false;
@@ -229,7 +234,9 @@ export const CesiumGlobe3D: React.FC<Props> = ({
         applyAgebStyling(ds, layers.agebs, agebs3dMode, activeMetric, extrusionScale, colorblindSafe);
         viewer.dataSources.add(ds);
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("Cesium AGEB overlay load skipped:", err);
+      });
 
     TwinAPI.getLayer("power_lines")
       .then(async (fc) => {
@@ -242,7 +249,9 @@ export const CesiumGlobe3D: React.FC<Props> = ({
         powerDsRef.current = ds;
         viewer.dataSources.add(ds);
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("Cesium power grid load skipped:", err);
+      });
 
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     handler.setInputAction((click: { position: Cesium.Cartesian2 }) => {
@@ -317,7 +326,9 @@ export const CesiumGlobe3D: React.FC<Props> = ({
         googleTilesetRef.current = tileset;
         setGoogleTilesLoaded(true);
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("Google Photorealistic 3D Tiles unavailable:", err);
+      });
     return () => {
       cancelled = true;
     };
@@ -347,7 +358,9 @@ export const CesiumGlobe3D: React.FC<Props> = ({
         terrainLoadedRef.current = true;
         setWorldTerrainLoaded(true);
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("Google Photorealistic 3D Tiles unavailable:", err);
+      });
     return () => {
       cancelled = true;
     };
@@ -481,6 +494,74 @@ export const CesiumGlobe3D: React.FC<Props> = ({
     colorblindSafe,
   ]);
 
+  // Render Uber H3 Hexagonal Spatial Index onto Cesium Globe in Analytical OGC mode
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer || viewer.isDestroyed()) return;
+    const clearH3 = () => {
+      const existing = viewer.dataSources.getByName("bcs_h3_globe");
+      existing.forEach((d) => viewer.dataSources.remove(d, true));
+    };
+    const isPhoto = cesiumViewMode === "photorealistic" && googleTilesLoaded && Boolean(googleTilesetRef.current);
+    if (isPhoto || !layers.h3Grid) {
+      clearH3();
+      return;
+    }
+
+    let cancelled = false;
+    const globeRes = typeof h3Resolution === "number" ? Math.min(7, Math.max(5, h3Resolution)) : 6;
+    const ctrl = new AbortController();
+    TwinAPI.getH3Grid({ resolution: globeRes, limit: 800 }, ctrl.signal)
+      .then((grid) => {
+        if (cancelled || viewer.isDestroyed()) return;
+        clearH3();
+        const ds = new Cesium.CustomDataSource("bcs_h3_globe");
+        const meta = METRIC_CATALOG[activeMetric];
+        const alpha = h3Extruded ? 135 : 80;
+        const cumScale =
+          activeMetric === "solar_mw" || activeMetric === "infill_homes_potential"
+            ? globeRes === 5
+              ? 14
+              : globeRes === 6
+                ? 4.5
+                : 2.0
+            : 1;
+        for (const cell of grid.cells || []) {
+          const boundary = cellToBoundary(cell.h3_index);
+          const coords: number[] = [];
+          for (const [lat, lon] of boundary) {
+            coords.push(lon, lat);
+          }
+          if (coords.length < 6) continue;
+          const rawVal = Number(cell[activeMetric] ?? 0);
+          const scaledVal = rawVal / cumScale;
+          const [r, g, b] = interpolateMetricColor(scaledVal, meta, alpha, colorblindSafe);
+          const norm = Math.max(0.08, Math.min(1.0, scaledVal / Math.max(1, meta.maxValue)));
+          ds.entities.add({
+            polygon: {
+              hierarchy: Cesium.Cartesian3.fromDegreesArray(coords),
+              height: 5,
+              extrudedHeight: h3Extruded ? Math.round(norm * (globeRes === 5 ? 2200 : globeRes === 6 ? 1100 : 520) * extrusionScale) : undefined,
+              material: Cesium.Color.fromBytes(r, g, b, alpha),
+              outline: true,
+              outlineColor: Cesium.Color.fromBytes(226, 232, 240, 140),
+            },
+          });
+        }
+        viewer.dataSources.add(ds);
+      })
+      .catch((err) => {
+        if ((err as { name?: string })?.name !== "AbortError") {
+          console.warn("Cesium H3 layer load skipped:", err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [activeMetric, cesiumViewMode, colorblindSafe, extrusionScale, googleTilesLoaded, h3Extruded, h3Resolution, layers.h3Grid]);
+
   // Fly camera on target change (crisp oblique framing for 3D building legibility)
   useEffect(() => {
     const viewer = viewerRef.current;
@@ -540,7 +621,9 @@ export const CesiumGlobe3D: React.FC<Props> = ({
           setStreaming3DTiles(false);
           setBuildingCount(res.buildings.length);
         })
-        .catch(() => {});
+        .catch((err) => {
+        console.warn("Google Photorealistic 3D Tiles unavailable:", err);
+      });
     };
 
     if (tilesetRef.current) {
@@ -656,13 +739,16 @@ export const CesiumGlobe3D: React.FC<Props> = ({
             <span className="hidden sm:inline-flex h-3 w-px bg-[var(--hig-divider)]" />
             <span className="hidden sm:flex items-center gap-2 text-[10.5px] text-[var(--hig-ink-2)]">
               <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-[var(--hig-ink)] ring-1 ring-[var(--hig-divider)]" /> &lt;6m
+                <span className="h-2 w-2 rounded-full bg-[#F1F5F9] ring-1 ring-black/20" /> &lt;6m
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-[#0A84FF]" /> 9–15m
+                <span className="h-2 w-2 rounded-full bg-[#CBD5E1] ring-1 ring-black/15" /> 6–9m
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-full bg-[#64D2FF]" /> 16m+
+                <span className="h-2 w-2 rounded-full bg-[#60A5FA]" /> 9–15m
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2 w-2 rounded-full bg-[#38BDF8]" /> 16m+
               </span>
             </span>
           </>

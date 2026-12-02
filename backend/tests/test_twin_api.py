@@ -358,3 +358,37 @@ def test_uber_h3_grid_hierarchy_and_inspection() -> None:
     assert chat_resp.status_code == 200
     m_act = chat_resp.json().get("map_action") or {}
     assert "h3Grid" in (m_act.get("layers_to_enable") or [])
+
+    # Wide statewide viewport bounds clamp cleanly without HTTP 422
+    wide_r8 = client.get("/api/twin/h3/grid?resolution=8&minx=-120.5&miny=21.0&maxx=-106.0&maxy=32.5")
+    wide_r9 = client.get("/api/twin/h3/grid?resolution=9&minx=-120.5&miny=21.0&maxx=-106.0&maxy=32.5")
+    assert wide_r8.status_code == 200 and wide_r8.json()["count"] > 0
+    assert wide_r9.status_code == 200 and wide_r9.json()["count"] > 0
+
+    # GeoJSON and CSV exports return valid polygons and rows
+    exp_gj = client.get("/api/twin/h3/export?resolution=7&format=geojson&limit=50")
+    assert exp_gj.status_code == 200
+    gj_body = exp_gj.json()
+    assert gj_body["type"] == "FeatureCollection"
+    assert len(gj_body["features"]) > 0
+    assert gj_body["features"][0]["geometry"]["type"] == "Polygon"
+
+    exp_csv = client.get("/api/twin/h3/export?resolution=7&format=csv&limit=50")
+    assert exp_csv.status_code == 200
+    assert "h3_index,resolution,lon,lat" in exp_csv.text
+
+    # Partial custom_levers merges on top of scenario preset instead of resetting other sliders to BAU
+    sim_partial = client.post(
+        "/api/twin/simulate",
+        json={
+            "scope_id": "03",
+            "scenario_name": "COMPACT_SUSTAINABLE_2050",
+            "target_year": 2050,
+            "custom_levers": {"infill_share_pct": 80},
+            "language": "en",
+        },
+    )
+    assert sim_partial.status_code == 200
+    levs = sim_partial.json()["levers"]
+    assert levs["infill_share_pct"] == 80
+    assert levs["ptar_reuse_target_pct"] >= 65

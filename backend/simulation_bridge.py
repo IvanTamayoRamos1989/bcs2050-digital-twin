@@ -165,7 +165,12 @@ def run_twin_simulation(
             if cached and (now - cached[0]) < _CACHE_TTL_SEC:
                 return cached[1]
 
-    levers_obj = ScenarioLevers.model_validate(custom_levers) if custom_levers else None
+    if custom_levers:
+        base_levers = CANONICAL_SCENARIOS.get(scenario_name) or ScenarioLevers()
+        merged_levers = {**base_levers.model_dump(), **custom_levers}
+        levers_obj = ScenarioLevers.model_validate(merged_levers)
+    else:
+        levers_obj = None
     sim = simulate_scenario(
         scope_id,
         scenario_name=scenario_name,

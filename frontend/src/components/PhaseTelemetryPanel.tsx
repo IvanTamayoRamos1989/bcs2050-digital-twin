@@ -44,6 +44,7 @@ import type {
   OverviewResponse,
   RecommendationsResponse,
   SimulationResponse,
+  TrackedTarget,
 } from "../types/twin";
 import {
   fmtCurrencyMdp,
@@ -65,6 +66,8 @@ interface Props {
   overview: OverviewResponse | null;
   inspection: InspectResponse | null;
   onClearInspection: () => void;
+  trackedTarget?: TrackedTarget | null;
+  onClearTrackedTarget?: () => void;
   goalTargets: {
     target_city15_score: number;
     target_infill_share_pct: number;
@@ -84,41 +87,6 @@ interface Props {
   onResetLevers?: () => void;
   simulation: SimulationResponse | null;
   simLoading?: boolean;
-  recommendations: RecommendationsResponse | null;
-  physicsOverlay?: ActivePhysicsOverlay | null;
-  physicsJobStatus?: OgcPhysicsJobStatus | null;
-  onRunPhysicsProcess?: (processId: OgcPhysicsProcessId) => void;
-  onClearPhysicsOverlay?: () => void;
-  onFlyTo: (cam: CameraPreset) => void;
-}
-
-interface Props {
-  collapsed: boolean;
-  onToggleCollapse: () => void;
-  phase: AretianPhase;
-  onPhaseChange?: (p: AretianPhase) => void;
-  language?: "es" | "en";
-  scopeId: string;
-  overview: OverviewResponse | null;
-  inspection: InspectResponse | null;
-  onClearInspection: () => void;
-  goalTargets: {
-    target_city15_score: number;
-    target_infill_share_pct: number;
-    target_ptar_reuse_pct: number;
-    target_rooftop_solar_pct: number;
-    target_suds_coverage_pct: number;
-  };
-  onGoalTargetChange: (k: keyof Props["goalTargets"], val: number) => void;
-  goalGap: GoalGapResponse | null;
-  onApplyOptimalLevers: (levers: Record<string, number>) => void;
-  scenarioName: string;
-  onSelectScenario: (name: string) => void;
-  targetYear: number;
-  onTargetYearChange: (yr: number) => void;
-  customLevers: Record<string, number>;
-  onLeverChange: (k: string, val: number) => void;
-  simulation: SimulationResponse | null;
   recommendations: RecommendationsResponse | null;
   physicsOverlay?: ActivePhysicsOverlay | null;
   physicsJobStatus?: OgcPhysicsJobStatus | null;
@@ -162,6 +130,8 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
   overview,
   inspection,
   onClearInspection,
+  trackedTarget = null,
+  onClearTrackedTarget,
   goalTargets,
   onGoalTargetChange,
   goalGap,
@@ -313,7 +283,7 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
             type="button"
             onClick={onToggleCollapse}
             aria-label={isEn ? "Done" : "Listo"}
-            className="sm:hidden min-h-[36px] rounded-full bg-[var(--hig-pill-bg)] px-3.5 py-1 text-[12px] font-semibold text-[var(--hig-accent)] cursor-pointer"
+            className="sm:hidden min-h-[44px] rounded-full bg-[var(--hig-pill-bg)] px-4 py-1 text-[12px] font-semibold text-[var(--hig-accent)] cursor-pointer"
           >
             {isEn ? "Done" : "Listo"}
           </button>
@@ -350,6 +320,34 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
         {/* PHASE 1: DIAGNOSTICS */}
         {phase === "diagnostics" && (
           <>
+            {/* Live Aircraft / Marine Vessel Dossier */}
+            {trackedTarget && (
+              <div className="hig-content-group rounded-2xl p-3.5 ring-1 ring-[#F59E0B]/40 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#D97706]">
+                    {trackedTarget.mode === "air"
+                      ? isEn ? "Live Aircraft Telemetry (ADS-B)" : "Vuelo en Vivo (ADS-B)"
+                      : isEn ? "Live Vessel Telemetry (AIS)" : "Buque en Vivo (AIS)"}
+                  </span>
+                  {onClearTrackedTarget && (
+                    <button
+                      type="button"
+                      onClick={onClearTrackedTarget}
+                      className="rounded-full bg-[var(--hig-pill-bg)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)] cursor-pointer"
+                    >
+                      {isEn ? "Close" : "Cerrar"}
+                    </button>
+                  )}
+                </div>
+                <p className="font-mono-num text-[12px] font-semibold text-[var(--hig-ink)]">{trackedTarget.label}</p>
+                <p className="text-[11px] text-[var(--hig-ink-2)]">{trackedTarget.detail}</p>
+                <p className="font-mono-num text-[10px] text-[var(--hig-ink-3)]">
+                  {trackedTarget.lon.toFixed(4)}, {trackedTarget.lat.toFixed(4)}
+                  {trackedTarget.elevM != null ? ` · ${fmtNumber(trackedTarget.elevM, language)} m` : ""}
+                </p>
+              </div>
+            )}
+
             {/* Deep Click-to-Inspect Territorial Dossier (Pinned at Top When Selected!) */}
             {inspection ? (
               <div className="hig-content-group rounded-2xl p-3.5 ring-1 ring-[var(--hig-accent)]/40 space-y-2.5">
@@ -414,10 +412,12 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   </div>
                 )}
 
-                {inspection.h3 && (
+                {inspection.h3 && (inspection.h3.cell_res8.buildings_count > 0 || inspection.ageb) && (
                   <div className="rounded-xl bg-[#5856D6]/10 border border-[#5856D6]/25 p-2.5 text-[11px] space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[#5856D6]">Uber H3 Spatial Cell</span>
+                      <span className="font-semibold text-[#5856D6]">
+                        {isEn ? "Uber H3 Spatial Cell" : "Celda Espacial Uber H3"}
+                      </span>
                       <span className="font-mono-num rounded-full bg-[#5856D6]/15 px-2 py-0.5 text-[10px] font-semibold text-[#5856D6]">
                         R8 · {inspection.h3.h3_res8}
                       </span>
@@ -433,10 +433,15 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     <p className="font-mono-num text-[10px] text-[var(--hig-ink-2)]">
                       CSI: {inspection.h3.cell_res8.city_science_index}
                       {inspection.h3.ring1_avg_csi != null
-                        ? ` · k=1 Neighbors Avg CSI: ${inspection.h3.ring1_avg_csi} (${fmtNumber(
-                            inspection.h3.ring1_buildings_count,
-                            language,
-                          )} bldgs)`
+                        ? isEn
+                          ? ` · k=1 Neighbors Avg CSI: ${inspection.h3.ring1_avg_csi} (${fmtNumber(
+                              inspection.h3.ring1_buildings_count,
+                              language,
+                            )} bldgs)`
+                          : ` · Vecinos k=1 Prom. CSI: ${inspection.h3.ring1_avg_csi} (${fmtNumber(
+                              inspection.h3.ring1_buildings_count,
+                              language,
+                            )} edif.)`
                         : ""}
                     </p>
                   </div>
@@ -887,12 +892,26 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                           name={isEn ? "SDI Band P10–P90" : "Banda SDI P10–P90"}
                           stroke="none"
                           fill="var(--hig-green)"
-                          fillOpacity={0.2}
+                          fillOpacity={0.28}
                         />
                         <Line type="monotone" dataKey="sdi_score_100" name="SDI-100 (P50)" stroke="var(--hig-green)" strokeWidth={2.2} />
                         <Line type="monotone" dataKey="sibcs_reserve_margin_pct" name={isEn ? "SIBCS Margin %" : "Margen SIBCS %"} stroke="var(--hig-accent)" strokeWidth={1.8} />
                       </ComposedChart>
                     </ResponsiveContainer>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[10px] text-[var(--hig-ink-2)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-3 rounded-full bg-[var(--hig-green)]" />
+                      <span>SDI-100 (P50)</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2 w-3 rounded-full bg-[var(--hig-accent)]" />
+                      <span>{isEn ? "SIBCS Reserve %" : "Reserva SIBCS %"}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-2.5 w-3 rounded bg-[var(--hig-green)]/30" />
+                      <span>{isEn ? "P10–P90 VVUQ Band" : "Banda P10–P90 VVUQ"}</span>
+                    </span>
                   </div>
 
                   {simulation.vvuq && (

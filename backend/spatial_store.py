@@ -301,21 +301,28 @@ class SpatialIndexManager:
             return []
         con = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True)
         try:
+            con.execute("PRAGMA cache_size = -32000")
+            con.execute("PRAGMA temp_store = MEMORY")
+            inner_sql = (
+                "SELECT b2.id, b2.height_m, b2.footprint_m2 "
+                "FROM buildings_rtree r "
+                "JOIN buildings b2 ON b2.id = r.id "
+                "WHERE r.maxx >= ? AND r.minx <= ? AND r.maxy >= ? AND r.miny <= ? "
+                "AND b2.height_m >= ? "
+            )
+            params: list[Any] = [minx, maxx, miny, maxy, float(min_height)]
+            if city:
+                inner_sql += "AND b2.city_slug = ? "
+                params.append(city)
+            inner_sql += "ORDER BY b2.height_m DESC, b2.footprint_m2 DESC LIMIT ?"
+            params.append(safe_limit)
             sql = (
                 "SELECT b.id, b.building_id, b.city_slug, b.city_name, b.mun_code, b.ageb_cvegeo, "
                 "b.height_m, b.floors, b.footprint_m2, b.gfa_m2, b.ground_elev_m, b.solar_kwp, "
                 "b.surge_risk, b.centroid_lon, b.centroid_lat, b.ring_json "
-                "FROM buildings b "
-                "JOIN buildings_rtree r ON b.id = r.id "
-                "WHERE r.maxx >= ? AND r.minx <= ? AND r.maxy >= ? AND r.miny <= ? "
-                "AND b.height_m >= ? "
+                f"FROM buildings b JOIN ({inner_sql}) top_b ON b.id = top_b.id "
+                "ORDER BY top_b.height_m DESC, top_b.footprint_m2 DESC"
             )
-            params: list[Any] = [minx, maxx, miny, maxy, float(min_height)]
-            if city:
-                sql += "AND b.city_slug = ? "
-                params.append(city)
-            sql += "ORDER BY b.height_m DESC, b.footprint_m2 DESC LIMIT ?"
-            params.append(safe_limit)
             rows = con.execute(sql, params).fetchall()
         finally:
             con.close()

@@ -198,10 +198,10 @@ export const SpatialSearchField: React.FC<Props> = ({
             ? `Search city, municipality or corridor (${triggerLabel})`
             : `Buscar ciudad, municipio o corredor (${triggerLabel})`
         }
-        className="ios-pill hig-lift flex items-center gap-1.5 max-sm:h-11 max-sm:w-11 max-sm:justify-center max-sm:p-0 sm:px-3 sm:py-1.5 text-[11.5px] font-medium text-[var(--hig-ink)] sm:max-w-[220px] overflow-hidden cursor-pointer"
+        className="ios-pill hig-lift flex items-center gap-1.5 max-sm:h-11 max-sm:w-11 max-sm:justify-center max-sm:p-0 sm:px-3 sm:py-1.5 text-[11.5px] font-medium text-[var(--hig-ink)] sm:max-w-[168px] xl:max-w-[210px] overflow-hidden cursor-pointer"
       >
         <Search className="h-3.5 w-3.5 text-[var(--hig-accent)] shrink-0" aria-hidden="true" />
-        <span className="hidden sm:inline truncate">{triggerLabel}</span>
+        <span className="hidden sm:inline min-w-0 truncate">{triggerLabel}</span>
         <kbd className="hidden lg:inline-flex items-center rounded bg-[var(--hig-pill-bg)] px-1.5 py-0.2 font-mono-num text-[9.5px] font-semibold text-[var(--hig-ink-3)] shrink-0">
           ⌘K
         </kbd>

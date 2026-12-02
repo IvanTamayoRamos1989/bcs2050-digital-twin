@@ -20,6 +20,7 @@ from backend.config import (
 
 HEAVY_PATH_PREFIXES: tuple[str, ...] = (
     "/api/twin/export/",
+    "/api/twin/h3/export",
     "/api/twin/simulate",
     "/api/twin/chat",
     "/ogc/processes/",
@@ -33,6 +34,8 @@ WINDOW_SECONDS = 60.0
 class SlidingWindowRateLimiter:
     """Thread-safe 60-second sliding-window in-memory rate limiter keyed by (ip, bucket)."""
 
+    MAX_TRACKED_KEYS = 4096
+
     def __init__(self, window_seconds: float = WINDOW_SECONDS) -> None:
         self._window = float(window_seconds)
         self._lock = threading.Lock()
@@ -45,6 +48,10 @@ class SlidingWindowRateLimiter:
         cutoff = now - self._window
         key = (client_ip, bucket)
         with self._lock:
+            if len(self._buckets) > self.MAX_TRACKED_KEYS:
+                stale = [k for k, dq in self._buckets.items() if not dq or dq[-1] <= cutoff]
+                for k in stale:
+                    del self._buckets[k]
             q = self._buckets[key]
             while q and q[0] <= cutoff:
                 q.popleft()
@@ -67,9 +74,10 @@ RATE_LIMITER = SlidingWindowRateLimiter()
 def _extract_client_ip(request: Request) -> str:
     xff = request.headers.get("x-forwarded-for", "").strip()
     if xff:
-        first = xff.split(",")[0].strip()
-        if first:
-            return first
+        # Cloud Run GFE appends true peer IP rightmost; fall back cleanly if single IP
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        if parts:
+            return parts[-1]
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -92,6 +100,8 @@ def _apply_security_headers(response: Response) -> Response:
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(), camera=(), microphone=()")
     return response
 
 
