@@ -1,4 +1,4 @@
-﻿"""Piloto gemelo La Paz - Gold: malla H3 resolucion 9 del municipio de La Paz.
+"""Piloto gemelo La Paz - Gold: malla H3 resolucion 9 del municipio de La Paz.
 
 Cada hexagono (~0.105 km2, lado ~174 m) resume:
   - edificios (gold edificios v02 del piloto), asignados por punto interior;
@@ -150,12 +150,15 @@ n_poly = len(celdas)
 
 def a_celda(geoms):
     pts = shapely.point_on_surface(geoms)
-    return np.array([h3.latlng_to_cell(y, x, RES) for x, y in zip(shapely.get_x(pts), shapely.get_y(pts))])
+    return np.array([None if (np.isnan(x) or np.isnan(y)) else h3.latlng_to_cell(y, x, RES)
+                     for x, y in zip(shapely.get_x(pts), shapely.get_y(pts))], dtype=object)
 
 
 E["h3"] = a_celda(E.geometry.values)
 PR["h3"] = a_celda(PR.geometry.values)
-celdas |= set(E["h3"]) | set(PR["h3"])
+if E["h3"].isna().any():
+    sys.exit("ALTO: hay edificios sin geometria.")
+celdas |= set(E["h3"]) | set(PR["h3"].dropna())
 celdas = sorted(celdas)
 print(f"Malla H3 r{RES}: {len(celdas):,} celdas ({n_poly:,} por centro dentro del municipio)")
 
@@ -204,8 +207,10 @@ ae = ae.drop(columns=["_alt_area", "_area_con_alt"])
 
 # ------------------------------------------------------------- 4. predios por celda
 RP = R.merge(PR[["predio_uid", "h3"]], on="predio_uid", how="left")
-if RP["h3"].isna().any():
-    sys.exit("ALTO: hay predios del resumen sin celda.")
+n_pred_sin_geom = int(RP["h3"].isna().sum())
+if n_pred_sin_geom > 10:
+    sys.exit(f"ALTO: {n_pred_sin_geom} predios sin geometria; revisar antes de seguir.")
+RP = RP[RP["h3"].notna()].copy()
 num = lambda c: pd.to_numeric(RP[c], errors="coerce") if c in RP.columns else pd.Series(np.nan, index=RP.index)
 pot = num("potencial_construccion_m2")
 RP["_area"] = num("area_predio_m2")
@@ -288,7 +293,7 @@ G["resolucion"], G["cve_ent"], G["cve_mun"] = RES, CVE_ENT, CVE_MUN
 # ------------------------------------------------------------- 7. controles de cuadre
 chk = {
     "edificios_en_malla": int(G["n_edificios"].sum()), "edificios_gold": int(len(E)),
-    "predios_en_malla": int(G["n_predios"].sum()), "predios_resumen": int(len(R)),
+    "predios_en_malla": int(G["n_predios"].sum()), "predios_resumen": int(len(R)) - n_pred_sin_geom, "predios_sin_geometria": n_pred_sin_geom,
     "h3_unicos": bool(G["h3_r9"].is_unique),
 }
 if chk["edificios_en_malla"] != chk["edificios_gold"] or chk["predios_en_malla"] != chk["predios_resumen"] or not chk["h3_unicos"]:
@@ -324,7 +329,7 @@ limit = ("Malla H3 resolucion 9 (~0.105 km2). Celdas = centro dentro del limite 
          "(construido_supuesto_m2). Zonificacion: uso dominante por superficie; pct_restrictiva con la lista de zona_restrictiva "
          "de gold v02 (sin Interes Paisajistico, que va aparte en pct_interes_paisajistico); potencial_normativo_m2 = suma de "
          "superficie x CUS de la zonificacion (sin restar vialidades ni restricciones; 0 donde no hay CUS); pct_zonificado se "
-         "acota a 1 por traslapes. Predios y zonificacion del visor municipal (interinos, no oficiales).")
+         "acota a 1 por traslapes. Predios sin geometria en el catastro no se asignan a celda (ver qa predios_sin_geometria). Predios y zonificacion del visor municipal (interinos, no oficiales).")
 q(f"""INSERT INTO `{DS}.gov_layer_catalog`
   (layer_id, version, estado, clase, geografia, cve_ent, cve_mun, tema, subtema, fuente, autor_institucional, fecha_corte,
    crs_original, n_features, tipo_geometria, bbox, sha256_bronze, huella_geometria, huella_contenido, huella_version,
