@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import threading
 import time
@@ -22,8 +23,9 @@ from backend.scenario_lab import (
     filter_agebs_for_scope,
     get_playbook_spec,
     list_best_practice_playbooks,
+    load_profile_cached,
 )
-from backend.spatial_store import SPATIAL_STORE, load_layer_geojson, load_summary
+from backend.spatial_store import SPATIAL_STORE, _haversine_m, load_layer_geojson, load_summary
 from backend.vvuq import (
     HISTORICAL_VALIDATION_METRICS,
     build_vvuq_block,
@@ -153,7 +155,7 @@ _filter_agebs_for_scope = filter_agebs_for_scope
 
 
 _ONTOLOGY_CACHE_LOCK = threading.Lock()
-_SIM_CACHE: dict[tuple[str, str, int, bool, str, bool, str], tuple[float, dict[str, Any]]] = {}
+_SIM_CACHE: dict[tuple[str, str, int, bool, str, bool, str, str, bool], tuple[float, dict[str, Any]]] = {}
 _RECS_CACHE: dict[tuple[str, bool, str], tuple[float, dict[str, Any]]] = {}
 _CACHE_TTL_SEC = 300.0
 
@@ -173,13 +175,27 @@ def run_twin_simulation(
     bq_flag = use_bigquery()
     pb_spec = get_playbook_spec(playbook_id) if playbook_id else None
     effective_scenario = pb_spec["base_scenario_name"] if pb_spec else scenario_name
-    cache_key = (scope_id, effective_scenario, target_year, bq_flag, lang, enforce_data_limits, playbook_id or "")
-    if custom_levers is None and _include_bau_delta:
-        now = time.monotonic()
-        with _ONTOLOGY_CACHE_LOCK:
-            cached = _SIM_CACHE.get(cache_key)
-            if cached and (now - cached[0]) < _CACHE_TTL_SEC:
-                return cached[1]
+    levers_key = (
+        json.dumps({str(k): round(float(v), 4) if isinstance(v, (int, float)) else v for k, v in custom_levers.items()}, sort_keys=True)
+        if custom_levers
+        else ""
+    )
+    cache_key = (
+        scope_id,
+        effective_scenario,
+        int(target_year),
+        bq_flag,
+        lang,
+        bool(enforce_data_limits),
+        playbook_id or "",
+        levers_key,
+        bool(_include_bau_delta),
+    )
+    now = time.monotonic()
+    with _ONTOLOGY_CACHE_LOCK:
+        cached = _SIM_CACHE.get(cache_key)
+        if cached and (now - cached[0]) < _CACHE_TTL_SEC:
+            return cached[1]
 
     base_levers = (
         dict(pb_spec["levers"])
@@ -195,11 +211,13 @@ def run_twin_simulation(
 
     needs_custom = bool(custom_levers or enforce_data_limits or pb_spec)
     levers_obj = ScenarioLevers.model_validate(applied_levers) if needs_custom else None
+    base_profile = load_profile_cached(scope_id, bq_flag)
     sim = simulate_scenario(
         scope_id,
         scenario_name=effective_scenario,
         custom_levers=levers_obj,
-        use_bigquery=bq_flag,
+        profile_override=base_profile,
+        use_bigquery=False,
         persist_to_bq=False,
     )
     traj, vvuq_meta = compute_trajectory_vvuq(
@@ -358,9 +376,8 @@ def run_twin_simulation(
         "vvuq": vvuq_meta,
         "data_constraints": data_constraints,
     }
-    if custom_levers is None and _include_bau_delta:
-        with _ONTOLOGY_CACHE_LOCK:
-            _SIM_CACHE[cache_key] = (time.monotonic(), result)
+    with _ONTOLOGY_CACHE_LOCK:
+        _SIM_CACHE[cache_key] = (time.monotonic(), result)
     return result
 
 
@@ -587,10 +604,17 @@ def generate_recommendations(scope_id: str = "03", language: str = "es") -> dict
         reverse=True,
     )[:3]
 
-    # 2. 15-Minute Service Deserts (high population, lowest city15_score)
+    # 2. 15-Minute Service Deserts (high population, consolidated buildings >= 15, lowest city15_score)
+    populated_agebs = [a for a in scope_agebs if (a.get("pobtot_2025_eic_calibrated") or 0) >= 800]
+    consolidated_deserts = [a for a in populated_agebs if int(a.get("buildings_3d_count") or 0) >= 15]
+    desert_pool = consolidated_deserts or sorted(
+        populated_agebs or scope_agebs,
+        key=lambda a: int(a.get("buildings_3d_count") or 0),
+        reverse=True,
+    )[:12]
     desert_top = sorted(
-        [a for a in scope_agebs if (a.get("pobtot_2025_eic_calibrated") or 0) >= 800],
-        key=lambda a: float(a.get("city15_score") or 100.0),
+        desert_pool,
+        key=lambda a: (float(a.get("city15_score") or 100.0), -int(a.get("pobtot_2025_eic_calibrated") or 0)),
     )[:3]
 
     # 3. Coastal Storm Surge & Arroyo SUDS Hotspots (highest surge_exposed_buildings)
@@ -616,6 +640,31 @@ def generate_recommendations(scope_id: str = "03", language: str = "es") -> dict
 
     actions: list[dict[str, Any]] = []
 
+    services_pts = SPATIAL_STORE._ensure_points("services")
+    health_pts = [p for p in services_pts if str(p["props"].get("category", "")).lower() == "health"] or services_pts
+    transit_pts = SPATIAL_STORE._ensure_points("transit_stops")
+
+    def _nearest_pt(lon: float, lat: float, pts: list[dict[str, Any]], fallback_name: str, name_keys: tuple[str, ...]) -> dict[str, Any] | None:
+        if not pts:
+            return None
+        best_pt = None
+        best_d = float("inf")
+        for pt in pts:
+            d = _haversine_m(lon, lat, pt["lon"], pt["lat"])
+            if d < best_d:
+                best_d = d
+                best_pt = pt
+        if not best_pt:
+            return None
+        props = best_pt["props"]
+        label = next((str(props[k]).strip() for k in name_keys if props.get(k)), fallback_name)
+        return {
+            "name": label,
+            "lon": round(float(best_pt["lon"]), 6),
+            "lat": round(float(best_pt["lat"]), 6),
+            "distance_m": int(round(best_d * 1.28)),
+        }
+
     def _add_card(
         *,
         rec_id: str,
@@ -629,6 +678,8 @@ def generate_recommendations(scope_id: str = "03", language: str = "es") -> dict
     ) -> None:
         if not ageb_row:
             return
+        lon = float(ageb_row.get("centroid_lon") or -110.31)
+        lat = float(ageb_row.get("centroid_lat") or 24.14)
         actions.append(
             {
                 "id": rec_id,
@@ -639,9 +690,13 @@ def generate_recommendations(scope_id: str = "03", language: str = "es") -> dict
                 "metric_badge": metric_badge,
                 "municipality": ageb_row.get("municipality_name", ""),
                 "ageb_cvegeo": ageb_row.get("cvegeo_ageb", ""),
+                "population_2025": int(ageb_row.get("pobtot_2025_eic_calibrated") or 0),
+                "buildings_3d_count": int(ageb_row.get("buildings_3d_count") or 0),
+                "nearest_health": _nearest_pt(lon, lat, health_pts, "Centro de Salud", ("facility_name", "name")),
+                "nearest_transit": _nearest_pt(lon, lat, transit_pts, "Parada de Transporte", ("name", "stop_type")),
                 "camera": {
-                    "lon": float(ageb_row.get("centroid_lon") or -110.31),
-                    "lat": float(ageb_row.get("centroid_lat") or 24.14),
+                    "lon": lon,
+                    "lat": lat,
                     "zoom": fly_zoom,
                     "pitch": 58,
                     "bearing": -20,

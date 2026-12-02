@@ -102,7 +102,9 @@ def compute_trajectory_vvuq(
                 enriched = [{**pt, **bands_by_year.get(pt["year"], {})} for pt in trajectory]
                 return enriched, vvuq_meta
 
-    base_profile = load_territory_ontology_profile(scope_id, use_bigquery=use_bigquery)
+    from backend.scenario_lab import load_profile_cached
+
+    base_profile = load_profile_cached(scope_id, use_bigquery)
 
     # Stress / Conservative bound (P10 outcome): +15% growth, -25% recharge / higher depletion, -15% execution
     prof_low = dict(base_profile)

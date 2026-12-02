@@ -13,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { TwinAPI } from "../api/client";
-import type { CameraPreset, ChatCitation, ChatMapAction } from "../types/twin";
+import type { CameraPreset, ChatCitation, ChatMapAction, CitedLocation } from "../types/twin";
 
 interface Props {
   open: boolean;
@@ -32,6 +32,7 @@ interface ChatMsg {
   text: string;
   flyTo?: CameraPreset | null;
   mapAction?: ChatMapAction | null;
+  citedLocations?: CitedLocation[];
   lineage?: string[];
   engineMode?: string;
   citations?: ChatCitation[];
@@ -39,20 +40,20 @@ interface ChatMsg {
 }
 
 const WELCOME_TEXT: Record<"es" | "en", string> = {
-  en: "I am **BCS2050 AI Territorial Strategist**. Ask me in plain language to visualize anything directly on the 3D map — e.g. \"Show me the water stressed areas\", \"Where is the land protected?\", flood risk, infill capacity, solar roofs, or live flights & vessels.",
-  es: "Soy el **Estratega Territorial BCS2050**. Pídeme en lenguaje natural que visualice capas directamente en el mapa 3D — p. ej. \"Muéstrame las zonas con estrés hídrico\", \"¿Dónde está la tierra protegida?\", riesgos, vivienda infill o tráfico aéreo/marítimo.",
+  en: "I am the **BCS2050 AI Territorial Strategist**. Ask me in plain language to visualize layers directly on the 3D map — e.g. \"Compare La Paz and Los Cabos: which has worse clinic access?\", water stress, storm surge risk, or infill capacity.",
+  es: "Soy el **Estratega Territorial IA BCS 2050**. Pídeme en lenguaje natural que visualice capas en el mapa 3D o compare municipios — p. ej. \"Compara La Paz y Los Cabos: ¿cuál tiene peor acceso a clínicas?\", marea de tormenta, déficit hídrico o vivienda infill.",
 };
 
 const QUICK_PROMPTS: Record<"es" | "en", string[]> = {
   es: [
+    "Compara La Paz y Los Cabos: ¿cuál tiene peor acceso a clínicas?",
+    "¿Qué colonias tienen mayor exposición a marea de tormenta <6m?",
     "Prueba el ciclo hídrico de Singapur en Los Cabos con datos reales",
     "Optimiza el mejor escenario viable a 2050 para Loreto",
     "Muestra la malla hexagonal Uber H3 solar en La Paz",
     "Muéstrame las zonas con estrés hídrico",
     "¿Dónde están las áreas naturales protegidas?",
-    "Muestra zonas de riesgo por inundación en Los Cabos",
     "Muestra los mejores AGEBs para vivienda infill en La Paz",
-    "Muestra el tráfico aéreo y marítimo en vivo",
   ],
   en: [
     "Test Singapore water loop in Los Cabos limited by real data",
@@ -132,6 +133,8 @@ function renderMarkdownBlocks(markdown: string): React.ReactNode {
   const lines = markdown.split(/\r?\n/);
   const elements: React.ReactNode[] = [];
   let bulletBuffer: string[] = [];
+  let orderedBuffer: string[] = [];
+  let tableBuffer: string[] = [];
 
   const flushBullets = (keyPrefix: string) => {
     if (bulletBuffer.length === 0) return;
@@ -147,34 +150,124 @@ function renderMarkdownBlocks(markdown: string): React.ReactNode {
     bulletBuffer = [];
   };
 
+  const flushOrdered = (keyPrefix: string) => {
+    if (orderedBuffer.length === 0) return;
+    elements.push(
+      <ol key={`${keyPrefix}-ol`} className="space-y-1 pl-4 list-decimal">
+        {orderedBuffer.map((item, idx) => (
+          <li key={idx} className="leading-relaxed">
+            {renderInlineMarkdown(item)}
+          </li>
+        ))}
+      </ol>,
+    );
+    orderedBuffer = [];
+  };
+
+  const flushTable = (keyPrefix: string) => {
+    if (tableBuffer.length === 0) return;
+    const parseRow = (row: string) =>
+      row
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split("|")
+        .map((c) => c.trim());
+    const rows = tableBuffer.map(parseRow);
+    const hasSep =
+      rows.length >= 2 && rows[1].every((c) => /^:?-{2,}:?$/.test(c));
+    const headerRow = hasSep ? rows[0] : null;
+    const bodyRows = hasSep ? rows.slice(2) : rows;
+    elements.push(
+      <div key={`${keyPrefix}-tbl`} className="my-1.5 overflow-x-auto rounded-lg border border-[var(--hig-border)]">
+        <table className="w-full text-left text-[10.5px] border-collapse">
+          {headerRow && (
+            <thead className="bg-[var(--hig-pill-bg)] border-b border-[var(--hig-border)]">
+              <tr>
+                {headerRow.map((h, ci) => (
+                  <th key={ci} className="px-2 py-1 font-semibold text-[var(--hig-ink)] whitespace-nowrap">
+                    {renderInlineMarkdown(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+          )}
+          <tbody className="divide-y divide-[var(--hig-divider)]">
+            {bodyRows.map((r, ri) => (
+              <tr key={ri}>
+                {r.map((cell, ci) => (
+                  <td key={ci} className="px-2 py-1 text-[var(--hig-ink-2)]">
+                    {renderInlineMarkdown(cell)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>,
+    );
+    tableBuffer = [];
+  };
+
+  const flushAll = (keyPrefix: string) => {
+    flushBullets(keyPrefix);
+    flushOrdered(keyPrefix);
+    flushTable(keyPrefix);
+  };
+
   lines.forEach((rawLine, idx) => {
     const trimmed = rawLine.trim();
     if (!trimmed) {
-      flushBullets(`b-${idx}`);
+      flushAll(`b-${idx}`);
       return;
     }
-    if (trimmed.startsWith("### ") || trimmed.startsWith("## ")) {
-      flushBullets(`h-${idx}`);
-      const content = trimmed.replace(/^#{2,3}\s+/, "");
+    if (trimmed.startsWith("|") && trimmed.includes("|", 1)) {
+      flushBullets(`t-${idx}`);
+      flushOrdered(`t-${idx}`);
+      tableBuffer.push(trimmed);
+      return;
+    }
+    flushTable(`nt-${idx}`);
+
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      flushAll(`hr-${idx}`);
+      elements.push(<hr key={`hr-${idx}`} className="my-1 border-[var(--hig-divider)]" />);
+      return;
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,4})\s*(.+)$/);
+    if (headingMatch) {
+      flushAll(`h-${idx}`);
+      const level = headingMatch[1].length;
+      const content = headingMatch[2];
       elements.push(
-        <p key={`hd-${idx}`} className="text-[12px] font-semibold text-[var(--hig-ink)] pt-1">
+        <p
+          key={`hd-${idx}`}
+          className={`${level <= 2 ? "text-[12.5px]" : "text-[11.5px]"} font-bold text-[var(--hig-ink)] pt-1`}
+        >
           {renderInlineMarkdown(content)}
         </p>,
       );
       return;
     }
     if (/^[-*•]\s+/.test(trimmed)) {
+      flushOrdered(`bo-${idx}`);
       bulletBuffer.push(trimmed.replace(/^[-*•]\s+/, ""));
       return;
     }
-    flushBullets(`p-${idx}`);
+    const numMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (numMatch) {
+      flushBullets(`nb-${idx}`);
+      orderedBuffer.push(numMatch[1]);
+      return;
+    }
+    flushAll(`p-${idx}`);
     elements.push(
       <p key={`p-${idx}`} className="leading-relaxed">
         {renderInlineMarkdown(trimmed)}
       </p>,
     );
   });
-  flushBullets("end");
+  flushAll("end");
   return <div className="space-y-1.5">{elements}</div>;
 }
 
@@ -183,7 +276,7 @@ export const StrategistChatDrawer: React.FC<Props> = ({
   onClose,
   scopeId,
   scenarioName,
-  language = "en",
+  language = "es",
   leftSidebarOpen = false,
   onFlyTo,
   onApplyMapAction,
@@ -259,7 +352,12 @@ export const StrategistChatDrawer: React.FC<Props> = ({
           language,
         },
         {
-          onStatus: (_step, label) => setStatusLabel(label),
+          onStatus: (_step, label, etaSeconds) =>
+            setStatusLabel(
+              etaSeconds
+                ? `${label} (~${etaSeconds} s)`
+                : label,
+            ),
           onLayerAction: (ma) => {
             if (ma) onApplyMapAction?.(ma);
           },
@@ -284,11 +382,13 @@ export const StrategistChatDrawer: React.FC<Props> = ({
       setMessages((prev) => {
         const next = [...prev];
         const lastIdx = next.length - 1;
+        const citedList = res.cited_locations || res.map_action?.cited_locations || [];
         const finalMsg: ChatMsg = {
           role: "assistant",
           text: res.answer_markdown,
           flyTo: res.fly_to,
           mapAction: res.map_action ?? null,
+          citedLocations: citedList,
           lineage: res.lineage,
           engineMode: res.engine_mode,
           citations: res.citations,
@@ -433,14 +533,38 @@ export const StrategistChatDrawer: React.FC<Props> = ({
                     ))}
                   </div>
                 )}
-                <button
-                  type="button"
-                  onClick={() => onApplyMapAction?.(m.mapAction!)}
-                  className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-[var(--hig-accent)] px-3 py-1 text-[10px] font-semibold text-white hover:bg-[var(--hig-accent-hover)] transition-colors cursor-pointer"
-                >
-                  <Map className="h-3 w-3" />
-                  <span>{isEn ? "Focus on Map" : "Enfocar en Mapa"}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onApplyMapAction?.(m.mapAction!)}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--hig-accent)] px-3 py-1 text-[10px] font-semibold text-white hover:bg-[var(--hig-accent-hover)] transition-colors cursor-pointer"
+                  >
+                    <Map className="h-3 w-3" />
+                    <span>{isEn ? "Focus layer on Map" : "Enfocar capa en Mapa"}</span>
+                  </button>
+                  {(m.citedLocations || m.mapAction.cited_locations || []).slice(0, 5).map((loc) => (
+                    <button
+                      key={loc.id}
+                      type="button"
+                      onClick={() =>
+                        onFlyTo({
+                          lon: loc.lon,
+                          lat: loc.lat,
+                          zoom: loc.zoom ?? 13.8,
+                          pitch: 54,
+                          bearing: -14,
+                        })
+                      }
+                      title={loc.detail || loc.label}
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] border border-[var(--hig-border)] px-2.5 py-1 text-[9.5px] font-semibold text-[var(--hig-ink)] cursor-pointer"
+                    >
+                      <Navigation className="h-2.5 w-2.5 text-[var(--hig-accent)] shrink-0" />
+                      <span className="truncate max-w-[140px]">
+                        {isEn ? "Focus:" : "Enfocar:"} {loc.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : m.flyTo ? (
               <button

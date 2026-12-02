@@ -4,13 +4,14 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { MapboxOverlay } from "@deck.gl/mapbox";
 import { H3HexagonLayer, Tile3DLayer } from "@deck.gl/geo-layers";
 import { ArcLayer, GeoJsonLayer, IconLayer, LineLayer, PolygonLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
-import { Box, Building2, ChevronUp, Compass, Film, Layers, LocateFixed, Mountain, Sparkles, Square, X } from "lucide-react";
+import { Box, Building2, ChevronLeft, ChevronRight, ChevronUp, Compass, Film, Layers, LocateFixed, Mountain, Pause, Play, Sparkles, Square, X } from "lucide-react";
 import { TwinAPI } from "../api/client";
-import { fmtNumber } from "../utils/formatters";
+import { fmtAltitudeMetric, fmtNumber, humanizeCode } from "../utils/formatters";
 import { buildMapStyle, getHillshadePaint, getSkySpec } from "../utils/mapStyles";
 import type {
-  ActivePhysicsOverlay,
+  ActionHighlightTarget,
   AerialTour,
+  AerialTourWaypoint,
   AgebMetricKey,
   AretianPhase,
   BasemapMode,
@@ -23,6 +24,7 @@ import type {
   H3ResolutionMode,
   LayerVisibility,
   LiveTelemetrySummary,
+  PhysicsRunEntry,
   SensorThingRecord,
   SimulationResponse,
   ZoningParcelRecord,
@@ -54,7 +56,11 @@ interface Props {
   corridorArcs: CorridorArc[];
   liveTelemetry: LiveTelemetrySummary | null;
   sensorThings?: SensorThingRecord[];
-  physicsOverlay?: ActivePhysicsOverlay | null;
+  physicsRuns?: PhysicsRunEntry[];
+  pickIsochroneOriginMode?: boolean;
+  onMapClickForIsochroneOrigin?: (lon: number, lat: number) => void;
+  onCancelIsochroneOrigin?: () => void;
+  actionHighlight?: ActionHighlightTarget | null;
   aiMapHighlight?: ChatMapAction | null;
   onClearAiHighlight?: () => void;
   citizenPins?: CitizenPin[];
@@ -64,8 +70,10 @@ interface Props {
   onCancelPinPlacement?: () => void;
   selectedAgebId: string | null;
   highlightedAgebId?: string | null;
+  activeScopeId?: string;
   scopeTotalBuildings?: number;
   h3Resolution?: H3ResolutionMode;
+  onResetH3Auto?: () => void;
   h3Extruded?: boolean;
   selectedH3Index?: string | null;
   onSelectH3Index?: (idx: string | null) => void;
@@ -77,7 +85,8 @@ interface Props {
   activeTourId?: string | null;
   onStartTour?: (tourId: string) => void;
   onStopTour?: () => void;
-  onViewportChange?: (bbox: [number, number, number, number], zoom: number) => void;
+  onTourWaypointChange?: (wp: AerialTourWaypoint) => void;
+  onViewportChange?: (bbox: [number, number, number, number], zoom: number, center?: [number, number]) => void;
   onOpenExportModal?: () => void;
   selectedPoint?: { lon: number; lat: number } | null;
   leftSidebarOpen?: boolean;
@@ -141,7 +150,11 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   corridorArcs,
   liveTelemetry,
   sensorThings = [],
-  physicsOverlay = null,
+  physicsRuns = [],
+  pickIsochroneOriginMode = false,
+  onMapClickForIsochroneOrigin,
+  onCancelIsochroneOrigin,
+  actionHighlight = null,
   aiMapHighlight = null,
   onClearAiHighlight,
   citizenPins = [],
@@ -151,8 +164,10 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   onCancelPinPlacement,
   selectedAgebId,
   highlightedAgebId = null,
+  activeScopeId = "03",
   scopeTotalBuildings = 396823,
   h3Resolution = "auto",
+  onResetH3Auto,
   h3Extruded = true,
   selectedH3Index = null,
   onSelectH3Index,
@@ -164,6 +179,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   activeTourId,
   onStartTour,
   onStopTour,
+  onTourWaypointChange,
   onViewportChange,
   onOpenExportModal,
   selectedPoint = null,
@@ -198,6 +214,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   const tilesetErrorRef = useRef<boolean>(false);
   const pinPlacementModeRef = useRef<boolean>(pinPlacementMode);
   const onMapClickForPinRef = useRef(onMapClickForPin);
+  const pickIsochroneOriginModeRef = useRef<boolean>(pickIsochroneOriginMode);
+  const onMapClickForIsochroneOriginRef = useRef(onMapClickForIsochroneOrigin);
+  const onTourWaypointChangeRef = useRef(onTourWaypointChange);
   const lastInspectHandledAtRef = useRef<number>(0);
 
   const queryRealElevation = useCallback((map: maplibregl.Map, lngLat: maplibregl.LngLatLike): number | null => {
@@ -239,6 +258,31 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     if (suppressHoverTooltip) setHoverInfo(null);
   }, [suppressHoverTooltip]);
 
+  // X-06: Clear any stale hover tooltip whenever city/scope, metric, basemap, theme, or mode changes, or on Esc
+  useEffect(() => {
+    setHoverInfo(null);
+  }, [activeScopeId, activeMetric, basemapMode, theme, phase, h3Resolution, language]);
+
+  useEffect(() => {
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setHoverInfo(null);
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, []);
+
+  useEffect(() => {
+    pickIsochroneOriginModeRef.current = pickIsochroneOriginMode;
+  }, [pickIsochroneOriginMode]);
+
+  useEffect(() => {
+    onMapClickForIsochroneOriginRef.current = onMapClickForIsochroneOrigin;
+  }, [onMapClickForIsochroneOrigin]);
+
+  useEffect(() => {
+    onTourWaypointChangeRef.current = onTourWaypointChange;
+  }, [onTourWaypointChange]);
+
   useEffect(() => {
     terrainActiveRef.current = terrain3dEnabled && terrainExaggeration > 0;
   }, [terrain3dEnabled, terrainExaggeration]);
@@ -279,6 +323,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   const [zoning, setZoning] = useState<ZoningParcelRecord[]>([]);
   const [loadingBuildings, setLoadingBuildings] = useState(false);
   const [tourStepTitle, setTourStepTitle] = useState<string>("");
+  const [tourStepNote, setTourStepNote] = useState<string>("");
+  const [tourStepIndex, setTourStepIndex] = useState<number>(0);
+  const [tourPaused, setTourPaused] = useState<boolean>(false);
   const [tileset3dUrl, setTileset3dUrl] = useState<string>(
     "https://storage.googleapis.com/bcs2050-3dtiles-public/bcs_buildings_v11/tileset.json",
   );
@@ -427,8 +474,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     setZoom(roundedZoom);
     const b = map.getBounds();
     const bbox: [number, number, number, number] = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+    const ctr = map.getCenter();
     setViewportBbox(bbox);
-    onViewportChangeRef.current?.(bbox, roundedZoom);
+    onViewportChangeRef.current?.(bbox, roundedZoom, [ctr.lng, ctr.lat]);
 
     if (z >= 11.8 && (terrainActiveRef.current || phaseRef.current === "scenarios" || tilesetErrorRef.current)) {
       abortBldgRef.current?.abort();
@@ -484,6 +532,14 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       maxPitch: 75,
       antialias: true,
       attributionControl: false,
+      locale: !isEn
+        ? {
+            "NavigationControl.ResetBearing": "Restablecer norte",
+            "NavigationControl.ZoomIn": "Acercar",
+            "NavigationControl.ZoomOut": "Alejar",
+            "AttributionControl.ToggleAttribution": "Atribución",
+          }
+        : undefined,
     });
     map.addControl(
       new maplibregl.AttributionControl({ compact: true, customAttribution: "BCS2050" }),
@@ -517,6 +573,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     });
     map.on("load", () => {
       if (disposed) return;
+      containerRef.current
+        ?.querySelector(".maplibregl-ctrl-attrib")
+        ?.classList.remove("maplibregl-compact-show");
       fetchViewportFeatures(map);
       setLiveElevationM(queryRealElevationRef.current(map, map.getCenter()));
     });
@@ -537,13 +596,19 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     });
     map.on("moveend", onMoveEnd);
     const stopActiveTourOnUserInput = () => {
+      setHoverInfo(null);
       if (activeTourRef.current) {
         onStopTourRef.current?.();
       }
     };
     map.on("dragstart", stopActiveTourOnUserInput);
+    map.on("zoomstart", () => setHoverInfo(null));
     map.on("wheel", stopActiveTourOnUserInput);
     map.on("click", (ev) => {
+      if (pickIsochroneOriginModeRef.current && onMapClickForIsochroneOriginRef.current) {
+        onMapClickForIsochroneOriginRef.current(ev.lngLat.lng, ev.lngLat.lat);
+        return;
+      }
       if (pinPlacementModeRef.current && onMapClickForPinRef.current) {
         onMapClickForPinRef.current(ev.lngLat.lng, ev.lngLat.lat);
         return;
@@ -740,50 +805,58 @@ export const AnalyticsMap3D: React.FC<Props> = ({
 
   // InfraWorks / Lumion-style aerial urban planning fly-through sequence
   useEffect(() => {
+    setTourStepIndex(0);
+    setTourPaused(false);
+  }, [activeTourId]);
+
+  useEffect(() => {
     const map = mapRef.current;
     if (!map || !activeTourId) {
       setTourStepTitle("");
+      setTourStepNote("");
       return;
     }
     const tour = tours?.find((t) => t.id === activeTourId);
     if (!tour || tour.waypoints.length === 0) {
       setTourStepTitle("");
+      setTourStepNote("");
+      return;
+    }
+    if (tourStepIndex >= tour.waypoints.length) {
+      setTourStepTitle("");
+      setTourStepNote("");
+      onStopTourRef.current?.();
       return;
     }
 
-    let cancelled = false;
-    const timers: number[] = [];
+    const wp = tour.waypoints[tourStepIndex];
+    const dur = tourStepIndex === 0 ? Math.min(2400, wp.duration_ms ?? 3000) : wp.duration_ms ?? 4800;
+    setTourStepTitle(wp.title);
+    const noteText =
+      wp.summary ||
+      tour.description ||
+      (isEn
+        ? `Zoom ${wp.zoom.toFixed(1)} · Pitch ${Math.round(wp.pitch)}° · Key BCS territorial corridor.`
+        : `Zoom ${wp.zoom.toFixed(1)} · Inclinación ${Math.round(wp.pitch)}° · Corredor territorial clave de BCS.`);
+    setTourStepNote(wp.key_datum ? `${noteText} (${wp.key_datum})` : noteText);
+    onTourWaypointChangeRef.current?.(wp);
 
-    const runStep = (idx: number) => {
-      if (cancelled) return;
-      if (idx >= tour.waypoints.length) {
-        setTourStepTitle("");
-        onStopTourRef.current?.();
-        return;
-      }
-      const wp = tour.waypoints[idx];
-      const dur = idx === 0 ? Math.min(2400, wp.duration_ms ?? 3000) : wp.duration_ms ?? 4800;
-      setTourStepTitle(wp.title);
-      if (map.isMoving()) map.stop();
-      map.flyTo({
-        center: [wp.lon, wp.lat],
-        zoom: wp.zoom,
-        pitch: wp.pitch,
-        bearing: wp.bearing,
-        duration: dur,
-        essential: true,
-      });
-      const tid = window.setTimeout(() => runStep(idx + 1), dur + 350);
-      timers.push(tid);
-    };
+    if (map.isMoving()) map.stop();
+    map.flyTo({
+      center: [wp.lon, wp.lat],
+      zoom: wp.zoom,
+      pitch: wp.pitch,
+      bearing: wp.bearing,
+      duration: dur,
+      essential: true,
+    });
 
-    runStep(0);
+    if (tourPaused) return;
+    const tid = window.setTimeout(() => setTourStepIndex((i) => i + 1), dur + 650);
     return () => {
-      cancelled = true;
-      timers.forEach((tid) => window.clearTimeout(tid));
-      setTourStepTitle("");
+      window.clearTimeout(tid);
     };
-  }, [activeTourId, tours]);
+  }, [activeTourId, isEn, tourPaused, tourStepIndex, tours]);
 
   // Sync Native MapLibre 3D-Draped Elevation Contours (10m Urban / 200m Regional)
   useEffect(() => {
@@ -1120,7 +1193,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       );
     }
 
-    // 4. CONANP ANPs
+    // 4. CONANP ANPs (X-10: marine polygons rendered outline-only so ocean/bay stays clean)
     if (layers.anps && geoCache.anps) {
       list.push(
         new GeoJsonLayer({
@@ -1128,9 +1201,25 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           data: geoCache.anps,
           stroked: true,
           filled: true,
-          getFillColor: [34, 197, 94, 58],
-          getLineColor: [74, 222, 128, 180],
-          getLineWidth: 1.5,
+          getFillColor: (f: GeoJSON.Feature) => {
+            const p = f.properties || {};
+            const hay = `${p.name || ""} ${p.category || ""} ${p.anp_type || ""}`.toLowerCase();
+            const isMarine =
+              hay.includes("marin") ||
+              hay.includes("bahía") ||
+              hay.includes("bahia") ||
+              hay.includes("golfo") ||
+              hay.includes("archipiélago") ||
+              hay.includes("cabo pulmo") ||
+              hay.includes("revillagigedo") ||
+              hay.includes("vizcaíno") ||
+              hay.includes("lorenzo") ||
+              hay.includes("loreto");
+            return isMarine ? [0, 0, 0, 0] : [34, 197, 94, 28];
+          },
+          getLineColor: [22, 163, 74, 210],
+          getLineWidth: 2,
+          lineWidthMinPixels: 1.5,
           lineWidthUnits: "pixels",
           pickable: false,
         }),
@@ -1188,15 +1277,16 @@ export const AnalyticsMap3D: React.FC<Props> = ({
 
       const h3GetFillColor = (d: H3CellRecord): [number, number, number, number] => {
         const agebDelta = d.dominant_ageb ? deltas[d.dominant_ageb] : undefined;
-        const alpha = buildingsVisible ? 55 : extrudeH3 ? 148 : 88;
+        // X-09: Translucent 0.20–0.25 H3 fill so street labels stay readable underneath
+        const alpha = buildingsVisible ? 42 : extrudeH3 ? 64 : 54;
         if (phase === "scenarios" && scenarioImpactMap) {
           const feasibility = simulation?.data_constraints?.overall_feasibility;
           if ((simulation?.carrying_capacity_breach_year || feasibility === "INFEASIBLE") && Number(d.surge_exposed_pct || 0) >= 15) {
-            return [239, 68, 68, Math.max(alpha, 165)];
+            return [239, 68, 68, Math.max(alpha, 95)];
           }
           if (agebDelta) {
             if (agebDelta.height_multiplier <= 1.001) return [139, 92, 246, alpha];
-            if (agebDelta.height_multiplier >= 1.25) return [16, 185, 129, Math.max(alpha, 155)];
+            if (agebDelta.height_multiplier >= 1.25) return [16, 185, 129, Math.max(alpha, 78)];
           }
           return [14, 165, 233, alpha];
         }
@@ -1339,15 +1429,27 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           filled: true,
           getFillColor: (f: GeoJSON.Feature) => {
             const p = f.properties || {};
+            const cve = String(p.cvegeo_ageb || "");
+            const alpha = buildingsVisible ? 78 : theme === "light" ? 156 : 178;
+            if (phase === "scenarios" && scenarioImpactMap && deltas[cve]) {
+              const delta = deltas[cve];
+              const isBreach =
+                Boolean(simulation?.carrying_capacity_breach_year) ||
+                simulation?.data_constraints?.overall_feasibility === "INFEASIBLE";
+              if (p.in_anp) return [139, 92, 246, Math.max(110, alpha)];
+              if (isBreach && Number(p.surge_exposed_pct || 0) >= 15) return [239, 68, 68, alpha];
+              if (delta.height_multiplier >= 1.25 || delta.water_relief_factor >= 0.4) return [16, 185, 129, alpha];
+              if (delta.height_multiplier >= 1.08) return [56, 189, 248, alpha];
+              return [245, 158, 11, alpha];
+            }
             const val = Number(p[activeMetric] ?? 0);
-            const alpha = buildingsVisible ? 32 : 92;
             return interpolateMetricColor(val, metricMeta, alpha, colorblindSafe);
           },
           getLineColor: (f: GeoJSON.Feature) =>
             f.properties?.cvegeo_ageb === selectedAgebId
-              ? theme === "light" ? [0, 122, 255, 255] : [255, 255, 255, 255]
-              : theme === "light" ? [100, 116, 139, 95] : [203, 213, 225, 95],
-          getLineWidth: (f: GeoJSON.Feature) => (f.properties?.cvegeo_ageb === selectedAgebId ? 3 : 1),
+              ? [255, 214, 10, 255]
+              : theme === "light" ? [71, 85, 105, 130] : [203, 213, 225, 115],
+          getLineWidth: (f: GeoJSON.Feature) => (f.properties?.cvegeo_ageb === selectedAgebId ? 3.2 : 1),
           lineWidthUnits: "pixels",
           getElevation: (f: GeoJSON.Feature) => {
             if (!extrudeAgebs) return 0;
@@ -1357,11 +1459,15 @@ export const AnalyticsMap3D: React.FC<Props> = ({
             const simBoost = deltas[p.cvegeo_ageb]?.height_multiplier ?? 1.0;
             return norm * 300 * extrusionScale * simBoost;
           },
+          transitions: {
+            getFillColor: 300,
+            getElevation: 300,
+          },
           pickable: true,
           autoHighlight: true,
-          highlightColor: [56, 189, 248, 120],
+          highlightColor: [56, 189, 248, 140],
           updateTriggers: {
-            getFillColor: [activeMetric, buildingsVisible, zoom, colorblindSafe],
+            getFillColor: [activeMetric, buildingsVisible, zoom, colorblindSafe, theme, phase, scenarioImpactMap, simulation],
             getElevation: [activeMetric, extrusionScale, extrudeAgebs, phase, simulation],
             getLineColor: [selectedAgebId],
           },
@@ -1374,14 +1480,14 @@ export const AnalyticsMap3D: React.FC<Props> = ({
               title: `${p.municipality_name || "BCS"} · AGEB ${p.cvegeo_ageb || ""}`,
               lines: isEn
                 ? [
-                    `${metricMeta.shortLabelEn}: ${p[activeMetric] ?? 0} ${metricMeta.unit}`,
-                    `2025 Pop: ${(p.pobtot_2025_eic_calibrated || 0).toLocaleString()} | 3D Bldgs: ${(p.buildings_3d_count || 0).toLocaleString()}`,
-                    `15-Min City: ${p.city15_score} | 2050 Infill: +${p.infill_homes_potential} homes`,
+                    `${metricMeta.shortLabelEn}: ${fmtNumber(p[activeMetric] ?? 0, language, 1)} ${metricMeta.unit}`,
+                    `2025 Pop: ${fmtNumber(p.pobtot_2025_eic_calibrated || 0, language)} | 3D Bldgs: ${fmtNumber(p.buildings_3d_count || 0, language)}`,
+                    `15-Min City: ${fmtNumber(p.city15_score, language, 1)} | 2050 Infill: +${fmtNumber(p.infill_homes_potential, language)} homes`,
                   ]
                 : [
-                    `${metricMeta.shortLabel}: ${p[activeMetric] ?? 0} ${metricMeta.unit}`,
-                    `Población 2025: ${(p.pobtot_2025_eic_calibrated || 0).toLocaleString()} | Edificios 3D: ${(p.buildings_3d_count || 0).toLocaleString()}`,
-                    `Ciudad 15-Min: ${p.city15_score} | Infill 2050: +${p.infill_homes_potential} viv`,
+                    `${metricMeta.shortLabel}: ${fmtNumber(p[activeMetric] ?? 0, language, 1)} ${metricMeta.unit}`,
+                    `Población 2025: ${fmtNumber(p.pobtot_2025_eic_calibrated || 0, language)} | Edificios 3D: ${fmtNumber(p.buildings_3d_count || 0, language)}`,
+                    `Ciudad 15-Min: ${fmtNumber(p.city15_score, language, 1)} | Infill 2050: +${fmtNumber(p.infill_homes_potential, language)} viv`,
                   ],
             });
           },
@@ -1807,11 +1913,13 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           onHover: ({ x, y, object }) => {
             if (!object) return setHoverInfo(null);
             const p = object.properties || {};
+            const htLabel = humanizeCode(p.hazard_type, language);
+            const sevLabel = p.severity ? humanizeCode(p.severity, language) : "";
             setHoverInfo({
               x,
               y,
               title: p.name || (isEn ? "Hazard Zone" : "Zona de Riesgo"),
-              lines: [`${p.hazard_type || ""} ${p.severity ? `· ${p.severity}` : ""} · ${p.source || ""}`],
+              lines: [`${htLabel}${sevLabel ? ` · ${sevLabel}` : ""}${p.source ? ` · ${p.source}` : ""}`],
             });
           },
         }),
@@ -2094,10 +2202,11 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           getAngle: (d) => -(d.heading || 0),
           getColor: (d) => (d.on_ground ? [148, 163, 184, 235] : [245, 158, 11, 250]),
           billboard: false,
+          parameters: { depthCompare: "always" } as never,
           pickable: true,
           onHover: ({ x, y, object }) => {
             if (!object) return setHoverInfo(null);
-            const altFt = object.altitude_ft ?? Math.round((object.altitude_m || 0) / 0.3048);
+            const altStr = fmtAltitudeMetric(object.altitude_m, object.altitude_ft, language);
             const spdKt = object.speed_kt ?? Math.round((object.velocity_ms || 0) / 0.514444);
             const kmh = Math.round((object.velocity_ms || 0) * 3.6);
             setHoverInfo({
@@ -2107,13 +2216,13 @@ export const AnalyticsMap3D: React.FC<Props> = ({
               lines: isEn
                 ? [
                     `${object.aircraft_desc || object.aircraft_type || "Aircraft"}${object.registration ? ` (${object.registration})` : ""}${object.country ? ` · ${object.country}` : ""}`,
-                    `Alt: ${altFt.toLocaleString()} ft (${Math.round(object.altitude_m || 0).toLocaleString()} m) | Speed: ${spdKt} kt (${kmh} km/h)`,
+                    `Alt: ${altStr} | Speed: ${fmtNumber(kmh, language)} km/h (${fmtNumber(spdKt, language)} kt)`,
                     `Hdg: ${Math.round(object.heading || 0)}°${object.squawk ? ` | Squawk: ${object.squawk}` : ""} · ${object.provider || liveTelemetry.aircraft.source || "ADS-B"}`,
                   ]
                 : [
                     `${object.aircraft_desc || object.aircraft_type || "Aeronave"}${object.registration ? ` (${object.registration})` : ""}${object.country ? ` · ${object.country}` : ""}`,
-                    `Altitud: ${altFt.toLocaleString()} ft (${Math.round(object.altitude_m || 0).toLocaleString()} m) | Vel: ${spdKt} kt (${kmh} km/h)`,
-                    `Rumbo: ${Math.round(object.heading || 0)}°${object.squawk ? ` | Squawk: ${object.squawk}` : ""} · ${object.provider || liveTelemetry.aircraft.source || "ADS-B"}`,
+                    `Altitud: ${altStr} | Vel: ${fmtNumber(kmh, language)} km/h (${fmtNumber(spdKt, language)} kt)`,
+                    `Rumbo: ${Math.round(object.heading || 0)}°${object.squawk ? ` | Transpondedor: ${object.squawk}` : ""} · ${object.provider || liveTelemetry.aircraft.source || "ADS-B"}`,
                   ],
             });
           },
@@ -2130,7 +2239,8 @@ export const AnalyticsMap3D: React.FC<Props> = ({
             id: "live-aircraft-labels",
             data: airData,
             getPosition: (d) => [d.lon, d.lat, d.on_ground ? 12 : Math.min(4800, Math.max(80, (d.altitude_m || 0) * 0.42))],
-            getText: (d) => `${d.callsign || d.icao24}${d.altitude_m > 100 ? ` · ${Math.round((d.altitude_ft ?? d.altitude_m / 0.3048) / 1000)}k ft` : ""}`,
+            getText: (d) =>
+              `${d.callsign || d.icao24}${d.altitude_m > 100 ? ` · ${fmtNumber(Math.round(d.altitude_m), language)} m` : ""}`,
             getSize: 10.5,
             sizeUnits: "pixels",
             getColor: theme === "light" ? [146, 64, 14, 245] : [253, 224, 71, 245],
@@ -2148,71 +2258,160 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     if (layers.marineTraffic && liveTelemetry?.marine?.vessels?.length) {
       type VesselItem = NonNullable<LiveTelemetrySummary["marine"]>["vessels"][number];
       const vesselData = liveTelemetry.marine.vessels;
-      list.push(
-        new IconLayer<VesselItem>({
-          id: "live-vessels-ais",
-          data: vesselData,
-          iconAtlas: VESSEL_ICON_URL,
-          iconMapping: TRAFFIC_ICON_MAPPING,
-          getIcon: () => "marker",
-          getPosition: (d) => [d.lon, d.lat, 8],
-          getSize: 22,
-          sizeMinPixels: 16,
-          sizeMaxPixels: 26,
-          getAngle: (d) => -(Number(d.heading ?? d.cog ?? 0)),
-          getColor: (d) => {
-            const t = String(d.type || "");
-            if (t.includes("Passenger") || t.includes("Ferry")) return [0, 122, 255, 245];
-            if (t.includes("Cargo")) return [0, 199, 190, 245];
-            if (t.includes("Tanker")) return [255, 149, 0, 245];
-            if (t.includes("Fishing") || t.includes("Yacht")) return [48, 209, 88, 245];
-            return [88, 86, 214, 245];
-          },
-          billboard: false,
-          pickable: true,
-          onHover: ({ x, y, object }) => {
-            if (!object) return setHoverInfo(null);
-            setHoverInfo({
-              x,
-              y,
-              title: `${isEn ? "Live Vessel" : "Embarcación AIS"} · ${object.name || object.mmsi}`,
-              lines: isEn
-                ? [
-                    `Type: ${object.type || "Vessel"} · MMSI ${object.mmsi}`,
-                    `Speed: ${object.sog ?? 0} kt | Heading: ${Math.round(Number(object.heading ?? object.cog ?? 0))}°${object.destination ? ` | Dest: ${object.destination}` : ""}`,
-                    "Source: AISStream.io Live WebSocket",
-                  ]
-                : [
-                    `Tipo: ${object.type || "Embarcación"} · MMSI ${object.mmsi}`,
-                    `Vel: ${object.sog ?? 0} kt | Rumbo: ${Math.round(Number(object.heading ?? object.cog ?? 0))}°${object.destination ? ` | Dest: ${object.destination}` : ""}`,
-                    "Fuente: AISStream.io WebSocket Vivo",
+      // X-11: At low/mid zoom (< 12.2), group dense harbor vessels into clean cluster badges so names never stack
+      if (zoom < 12.2) {
+        const cellSize = zoom < 9 ? 0.14 : 0.025;
+        const buckets = new Map<string, { lon: number; lat: number; items: VesselItem[] }>();
+        for (const v of vesselData) {
+          const key = `${Math.round(v.lon / cellSize)}_${Math.round(v.lat / cellSize)}`;
+          const b = buckets.get(key) || { lon: 0, lat: 0, items: [] };
+          b.lon += v.lon;
+          b.lat += v.lat;
+          b.items.push(v);
+          buckets.set(key, b);
+        }
+        const clusters = Array.from(buckets.values()).map((b) => ({
+          lon: b.lon / b.items.length,
+          lat: b.lat / b.items.length,
+          count: b.items.length,
+          first: b.items[0],
+        }));
+        const multiClusters = clusters.filter((c) => c.count > 1);
+        const singleVessels = clusters.filter((c) => c.count === 1).map((c) => c.first);
+        if (singleVessels.length > 0) {
+          list.push(
+            new IconLayer<VesselItem>({
+              id: "live-vessels-ais-single",
+              data: singleVessels,
+              iconAtlas: VESSEL_ICON_URL,
+              iconMapping: TRAFFIC_ICON_MAPPING,
+              getIcon: () => "marker",
+              getPosition: (d) => [d.lon, d.lat, 45],
+              getSize: 22,
+              sizeMinPixels: 16,
+              sizeMaxPixels: 24,
+              getAngle: (d) => -(Number(d.heading ?? d.cog ?? 0)),
+              getColor: [0, 122, 255, 245],
+              billboard: false,
+              parameters: { depthCompare: "always" } as never,
+              pickable: true,
+              onHover: ({ x, y, object }) => {
+                if (!object) return setHoverInfo(null);
+                setHoverInfo({
+                  x,
+                  y,
+                  title: `${isEn ? "Live Vessel" : "Embarcación AIS"} · ${object.name || object.mmsi}`,
+                  lines: [
+                    `${isEn ? "Type" : "Tipo"}: ${humanizeCode(object.type || (isEn ? "Vessel" : "Buque"), language)} · MMSI ${object.mmsi}`,
+                    `${isEn ? "Speed" : "Vel"}: ${fmtNumber(object.sog ?? 0, language, 1)} kt | ${isEn ? "Hdg" : "Rumbo"}: ${Math.round(Number(object.heading ?? object.cog ?? 0))}°`,
                   ],
-            });
-          },
-          onClick: ({ object }) => {
-            if (!object) return;
-            lastInspectHandledAtRef.current = Date.now();
-            onInspectLocation(object.lon, object.lat, null, null, 0);
-          },
-        }),
-      );
-      if (zoom >= 7.2) {
+                });
+              },
+              onClick: ({ object }) => {
+                if (!object) return;
+                lastInspectHandledAtRef.current = Date.now();
+                onInspectLocation(object.lon, object.lat, null, null, 0);
+              },
+            }),
+          );
+        }
+        if (multiClusters.length > 0) {
+          list.push(
+            new ScatterplotLayer<(typeof multiClusters)[number]>({
+              id: "live-vessels-clusters",
+              data: multiClusters,
+              getPosition: (c) => [c.lon, c.lat, 55],
+              getRadius: 280,
+              radiusMinPixels: 15,
+              radiusMaxPixels: 22,
+              getFillColor: [0, 122, 255, 235],
+              getLineColor: [255, 255, 255, 245],
+              lineWidthMinPixels: 2,
+              stroked: true,
+              parameters: { depthCompare: "always" } as never,
+              pickable: true,
+              onHover: ({ x, y, object }) => {
+                if (!object) return setHoverInfo(null);
+                setHoverInfo({
+                  x,
+                  y,
+                  title: isEn ? `${object.count} AIS Vessels Clustered` : `Grupo de ${object.count} buques AIS`,
+                  lines: [
+                    isEn
+                      ? `Example: ${object.first.name || object.first.mmsi} · Click to zoom in`
+                      : `Ejemplo: ${object.first.name || object.first.mmsi} · Clic para acercar`,
+                  ],
+                });
+              },
+              onClick: ({ object }) => {
+                if (!object || !mapRef.current) return;
+                lastInspectHandledAtRef.current = Date.now();
+                mapRef.current.flyTo({ center: [object.lon, object.lat], zoom: 13.4, duration: 750 });
+              },
+            }),
+            new TextLayer<(typeof multiClusters)[number]>({
+              id: "live-vessels-cluster-labels",
+              data: multiClusters,
+              getPosition: (c) => [c.lon, c.lat, 65],
+              getText: (c) => (zoom < 9.5 ? `${c.count}` : isEn ? `${c.count} ships` : `${c.count} buques`),
+              getSize: 11,
+              sizeUnits: "pixels",
+              getColor: [255, 255, 255, 255],
+              fontFamily: "system-ui, -apple-system, sans-serif",
+              fontWeight: 700,
+              parameters: { depthCompare: "always" } as never,
+              pickable: false,
+            }),
+          );
+        }
+      } else {
         list.push(
-          new TextLayer<VesselItem>({
-            id: "live-vessels-labels",
+          new IconLayer<VesselItem>({
+            id: "live-vessels-ais",
             data: vesselData,
-            getPosition: (d) => [d.lon, d.lat, 8],
-            getText: (d) => d.name || d.mmsi,
-            getSize: 10,
-            sizeUnits: "pixels",
-            getColor: theme === "light" ? [3, 105, 161, 240] : [125, 211, 252, 240],
-            getPixelOffset: [0, 15],
-            background: true,
-            getBackgroundColor: theme === "light" ? [255, 255, 255, 205] : [15, 23, 42, 205],
-            backgroundPadding: [4, 2],
-            fontFamily: "system-ui, -apple-system, sans-serif",
-            fontWeight: 600,
-            pickable: false,
+            iconAtlas: VESSEL_ICON_URL,
+            iconMapping: TRAFFIC_ICON_MAPPING,
+            getIcon: () => "marker",
+            getPosition: (d) => [d.lon, d.lat, 45],
+            getSize: 22,
+            sizeMinPixels: 16,
+            sizeMaxPixels: 26,
+            getAngle: (d) => -(Number(d.heading ?? d.cog ?? 0)),
+            getColor: (d) => {
+              const t = String(d.type || "");
+              if (t.includes("Passenger") || t.includes("Ferry")) return [0, 122, 255, 245];
+              if (t.includes("Cargo")) return [0, 199, 190, 245];
+              if (t.includes("Tanker")) return [255, 149, 0, 245];
+              if (t.includes("Fishing") || t.includes("Yacht")) return [48, 209, 88, 245];
+              return [88, 86, 214, 245];
+            },
+            billboard: false,
+            parameters: { depthCompare: "always" } as never,
+            pickable: true,
+            onHover: ({ x, y, object }) => {
+              if (!object) return setHoverInfo(null);
+              setHoverInfo({
+                x,
+                y,
+                title: `${isEn ? "Live Vessel" : "Embarcación AIS"} · ${object.name || object.mmsi}`,
+                lines: isEn
+                  ? [
+                      `Type: ${humanizeCode(object.type || "Vessel", language)} · MMSI ${object.mmsi}`,
+                      `Speed: ${fmtNumber(object.sog ?? 0, language, 1)} kt | Heading: ${Math.round(Number(object.heading ?? object.cog ?? 0))}°${object.destination ? ` | Dest: ${object.destination}` : ""}`,
+                      "Source: AISStream.io Live WebSocket",
+                    ]
+                  : [
+                      `Tipo: ${humanizeCode(object.type || "Buque", language)} · MMSI ${object.mmsi}`,
+                      `Vel: ${fmtNumber(object.sog ?? 0, language, 1)} kt | Rumbo: ${Math.round(Number(object.heading ?? object.cog ?? 0))}°${object.destination ? ` | Dest: ${object.destination}` : ""}`,
+                      "Fuente: AISStream.io WebSocket en Vivo",
+                    ],
+              });
+            },
+            onClick: ({ object }) => {
+              if (!object) return;
+              lastInspectHandledAtRef.current = Date.now();
+              onInspectLocation(object.lon, object.lat, null, null, 0);
+            },
           }),
         );
       }
@@ -2273,13 +2472,14 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       }
     }
 
-    // 15. Coupled OGC Physics Simulation Overlay (SFINCS Flood / r5py Isochrones / WNTR Pipes)
-    if (physicsOverlay?.result?.overlay_geojson) {
-      const procId = physicsOverlay.processId;
+    // 15. Coupled OGC Physics Simulation Overlays (X-05: multi-run simultaneous rendering)
+    for (const run of physicsRuns) {
+      if (!run.visible || !run.result?.overlay_geojson) continue;
+      const procId = run.processId;
       list.push(
         new GeoJsonLayer({
-          id: `ogc-physics-overlay-${physicsOverlay.jobId}`,
-          data: physicsOverlay.result.overlay_geojson,
+          id: `ogc-physics-overlay-${run.jobId}`,
+          data: run.result.overlay_geojson,
           extruded: procId === "arroyo_flood_sfincs",
           filled: true,
           stroked: true,
@@ -2328,8 +2528,8 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                 x,
                 y,
                 title: isEn
-                  ? `2D Flood · Depth ${p.depth_m} m (${p.severity})`
-                  : `Inundación 2D · Tirante ${p.depth_m} m (${p.severity})`,
+                  ? `2D Flood · Depth ${p.depth_m} m (${humanizeCode(p.severity, language)})`
+                  : `Inundación 2D · Tirante ${p.depth_m} m (${humanizeCode(p.severity, language)})`,
                 lines: isEn
                   ? [`DEM Elev: ${p.elev_m} m`, p.in_arroyo ? "Active arroyo channel flow" : "Floodplain / coastal zone"]
                   : [`Cota DEM: ${p.elev_m} m`, p.in_arroyo ? "Zona de flujo de arroyo activo" : "Llanura / costa"],
@@ -2352,7 +2552,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                 title: isEn ? `WNTR Node · ${p.label || p.node_id}` : `Nodo WNTR · ${p.label || p.node_id}`,
                 lines: [
                   `${isEn ? "Min pressure" : "Presión mín"}: ${p.baseline_min_pressure_m} -> ${p.scenario_min_pressure_m} m (+${p.pressure_gain_m} m)`,
-                  `${p.status}`,
+                  `${humanizeCode(p.status, language)}`,
                 ],
               });
             } else if (p.kind === "water_pipe") {
@@ -2368,11 +2568,11 @@ export const AnalyticsMap3D: React.FC<Props> = ({
               setHoverInfo({
                 x,
                 y,
-                title: `${p.name || p.label || (isEn ? "Point" : "Punto")}`,
+                title: String(p.label || humanizeCode(p.kind, language)),
                 lines: [
-                  p.sector
-                    ? `${isEn ? "Reachable sector" : "Sector alcanzable"}: ${p.sector}`
-                    : isEn ? "15-min network origin" : "Punto origen red 15-min",
+                  p.walk_min != null
+                    ? `${fmtNumber(p.walk_min, language, 1)} min`
+                    : `${isEn ? "Selected origin" : "Origen seleccionado"}`,
                 ],
               });
             }
@@ -2492,7 +2692,29 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       );
     }
 
-    // 17b. 5-Second Fly-to-3D-Polygon Target Highlight (U-09)
+    // 17b. Priority Action Target Highlight + Clinic/Transit Lines (X-04) & Active Selection Halo (X-13)
+    if (selectedAgebId && geoCache.agebs) {
+      const selFeats = (geoCache.agebs.features || []).filter(
+        (f) => f.properties?.cvegeo_ageb === selectedAgebId,
+      );
+      if (selFeats.length > 0) {
+        list.push(
+          new GeoJsonLayer({
+            id: "selected-ageb-halo-layer",
+            data: { type: "FeatureCollection", features: selFeats },
+            stroked: true,
+            filled: false,
+            getLineColor: [255, 214, 10, 255],
+            getLineWidth: 4,
+            lineWidthMinPixels: 3,
+            lineWidthUnits: "pixels",
+            parameters: { depthCompare: "always" } as never,
+            pickable: false,
+          }),
+        );
+      }
+    }
+
     if (highlightedAgebId && geoCache.agebs) {
       const targetFeats = (geoCache.agebs.features || []).filter(
         (f) => f.properties?.cvegeo_ageb === highlightedAgebId,
@@ -2504,15 +2726,104 @@ export const AnalyticsMap3D: React.FC<Props> = ({
             data: { type: "FeatureCollection", features: targetFeats },
             stroked: true,
             filled: true,
-            getFillColor: [10, 132, 255, 105],
+            getFillColor: [10, 132, 255, 115],
             getLineColor: [255, 214, 10, 255],
-            getLineWidth: 4,
-            lineWidthMinPixels: 3,
+            getLineWidth: 5,
+            lineWidthMinPixels: 3.5,
             lineWidthUnits: "pixels",
             pickable: false,
           }),
         );
       }
+    }
+
+    if (actionHighlight) {
+      const origin: [number, number] = [actionHighlight.camera.lon, actionHighlight.camera.lat];
+      const connectorData: {
+        source: [number, number];
+        target: [number, number];
+        color: [number, number, number, number];
+        label: string;
+      }[] = [];
+      if (actionHighlight.nearestHealth) {
+        connectorData.push({
+          source: origin,
+          target: [actionHighlight.nearestHealth.lon, actionHighlight.nearestHealth.lat],
+          color: [16, 185, 129, 245],
+          label: `${actionHighlight.nearestHealth.name} (${fmtNumber(actionHighlight.nearestHealth.distance_m, language)} m)`,
+        });
+      }
+      if (actionHighlight.nearestTransit) {
+        connectorData.push({
+          source: origin,
+          target: [actionHighlight.nearestTransit.lon, actionHighlight.nearestTransit.lat],
+          color: [245, 158, 11, 245],
+          label: `${actionHighlight.nearestTransit.name} (${fmtNumber(actionHighlight.nearestTransit.distance_m, language)} m)`,
+        });
+      }
+      if (connectorData.length > 0) {
+        list.push(
+          new LineLayer<(typeof connectorData)[number]>({
+            id: "action-highlight-connectors",
+            data: connectorData,
+            getSourcePosition: (d) => [d.source[0], d.source[1], 25],
+            getTargetPosition: (d) => [d.target[0], d.target[1], 25],
+            getColor: (d) => d.color,
+            getWidth: 3,
+            widthUnits: "pixels",
+            parameters: { depthCompare: "always" } as never,
+            pickable: false,
+          }),
+          new ScatterplotLayer<(typeof connectorData)[number]>({
+            id: "action-highlight-endpoints",
+            data: connectorData,
+            getPosition: (d) => [d.target[0], d.target[1], 30],
+            getRadius: 75,
+            radiusMinPixels: 6,
+            radiusMaxPixels: 11,
+            getFillColor: (d) => d.color,
+            getLineColor: [255, 255, 255, 255],
+            lineWidthMinPixels: 2,
+            stroked: true,
+            parameters: { depthCompare: "always" } as never,
+            pickable: false,
+          }),
+          new TextLayer<(typeof connectorData)[number]>({
+            id: "action-highlight-endpoint-labels",
+            data: connectorData,
+            getPosition: (d) => [d.target[0], d.target[1], 45],
+            getText: (d) => d.label,
+            getSize: 11,
+            sizeUnits: "pixels",
+            getColor: [255, 255, 255, 255],
+            background: true,
+            getBackgroundColor: [15, 23, 42, 220],
+            backgroundPadding: [5, 3],
+            getPixelOffset: [0, -14],
+            parameters: { depthCompare: "always" } as never,
+            pickable: false,
+          }),
+        );
+      }
+      list.push(
+        new TextLayer<ActionHighlightTarget>({
+          id: "action-highlight-title",
+          data: [actionHighlight],
+          getPosition: (d) => [d.camera.lon, d.camera.lat, 55],
+          getText: (d) =>
+            `${d.title}${d.population2025 ? ` · ${fmtNumber(d.population2025, language)} ${isEn ? "res" : "hab"}` : ""}`,
+          getSize: 12,
+          sizeUnits: "pixels",
+          fontWeight: 700,
+          getColor: [255, 255, 255, 255],
+          background: true,
+          getBackgroundColor: [10, 132, 255, 235],
+          backgroundPadding: [7, 4],
+          getPixelOffset: [0, -24],
+          parameters: { depthCompare: "always" } as never,
+          pickable: false,
+        }),
+      );
     }
 
     // 18. Glowing Click-to-Inspect Location Selection Ring
@@ -2567,7 +2878,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     resolvedH3Res,
     selectedPoint,
     sensorThings,
-    physicsOverlay,
+    physicsRuns,
+    actionHighlight,
+    language,
     onInspectLocation,
     phase,
     selectedAgebId,
@@ -2588,17 +2901,66 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     overlayRef.current?.setProps({ layers: deckLayers as never[] });
   }, [deckLayers]);
 
+  const autoH3Res = zoom < 7.8 ? 5 : zoom < 9.6 ? 6 : zoom < 11.4 ? 7 : zoom < 13.6 ? 8 : 9;
+  const h3AreaByRes: Record<number, number> = { 5: 252.9, 6: 36.1, 7: 5.16, 8: 0.74, 9: 0.11 };
+  const showH3MismatchBanner =
+    layers.h3Grid && h3Resolution !== "auto" && Math.abs(resolvedH3Res - autoH3Res) >= 1;
+
   return (
     <div
-      className={`relative h-full w-full overflow-hidden ${pinPlacementMode ? "cursor-crosshair" : ""} ${
-        rightSidebarOpen ? "telemetry-open" : ""
-      }`}
+      onMouseLeave={() => setHoverInfo(null)}
+      className={`relative h-full w-full overflow-hidden ${
+        pinPlacementMode || pickIsochroneOriginMode ? "cursor-crosshair" : ""
+      } ${rightSidebarOpen ? "telemetry-open" : ""}`}
     >
       <div
         ref={containerRef}
         aria-label={isEn ? "Interactive 3D map of Baja California Sur" : "Mapa 3D interactivo de Baja California Sur"}
         className="h-full w-full"
       />
+
+      {pickIsochroneOriginMode && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="hig-glass-toolbar pointer-events-auto absolute left-1/2 top-[72px] z-40 flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-3 rounded-full border border-[#30D158]/60 px-4 py-2 text-[12px] text-[var(--hig-green)]"
+        >
+          <span className="font-semibold">
+            {isEn
+              ? "Click any street or colony on the map to launch 15-min isochrones"
+              : "Haz clic en el mapa para calcular isócronas desde ese origen"}
+          </span>
+          <button
+            type="button"
+            onClick={onCancelIsochroneOrigin}
+            className="rounded-full bg-[var(--hig-pill-bg)] px-3 py-0.5 text-[11px] font-semibold text-[var(--hig-ink)] hover:bg-[var(--hig-pill-hover)] cursor-pointer"
+          >
+            {isEn ? "Cancel" : "Cancelar"}
+          </button>
+        </div>
+      )}
+
+      {showH3MismatchBanner && !pinPlacementMode && !pickIsochroneOriginMode && (
+        <div
+          role="status"
+          className="hig-glass-toolbar pointer-events-auto absolute left-1/2 top-[116px] z-20 flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-2.5 rounded-full border border-[#FF9F0A]/50 px-3.5 py-1 text-[11px] text-[var(--hig-ink)] shadow-sm"
+        >
+          <span className="font-mono-num">
+            {isEn
+              ? `R${resolvedH3Res} at Z${Math.round(zoom)}: ${fmtNumber(h3AreaByRes[resolvedH3Res] ?? 36.1, language, 1)} km² cells`
+              : `R${resolvedH3Res} a Z${Math.round(zoom)}: celdas de ${fmtNumber(h3AreaByRes[resolvedH3Res] ?? 36.1, language, 1)} km²`}
+          </span>
+          {onResetH3Auto && (
+            <button
+              type="button"
+              onClick={onResetH3Auto}
+              className="rounded-full bg-[var(--hig-accent)] px-2.5 py-0.5 text-[10.5px] font-semibold text-white hover:opacity-95 cursor-pointer"
+            >
+              {isEn ? "Back to Auto" : "Volver a Auto"}
+            </button>
+          )}
+        </div>
+      )}
 
       {pinPlacementMode && (
         <div
@@ -2729,6 +3091,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
         >
           <LocateFixed className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
+        <span className="hidden lg:inline-block max-w-[92px] rounded-xl bg-[var(--hig-glass)]/95 px-2 py-1 text-center text-[9px] font-medium leading-tight text-[var(--hig-ink-2)] border border-[var(--hig-border)] shadow-sm">
+          {isEn ? "Right-drag: rotate · ? keys" : "Clic der.: rotar · ? atajos"}
+        </span>
       </div>
 
       {/* Desktop Active Layer Legend Pill (Above Bottom Dock — Zero Collision) */}
@@ -2759,7 +3124,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                     <span className="h-2.5 w-2.5 rounded-full bg-[#5856D6]" />
                     <span>{isEn ? `Uber H3 Grid (Res ${resolvedH3Res})` : `Malla Uber H3 (Res ${resolvedH3Res})`}</span>
                   </span>
-                  <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">{h3Cells.length.toLocaleString()}</span>
+                  <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">{fmtNumber(h3Cells.length, language)}</span>
                 </div>
               )}
               {layers.agebs && (
@@ -2777,7 +3142,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                     <span className="h-2.5 w-2.5 rounded-full bg-[#007AFF]" />
                     <span>{isEn ? "3D Buildings" : "Edificios 3D"}</span>
                   </span>
-                  <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">396,823</span>
+                  <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">
+                    {fmtNumber(scopeTotalBuildings, language)}
+                  </span>
                 </div>
               )}
               {layers.airTraffic && (
@@ -2798,7 +3165,11 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                     <span>{isEn ? "Live Vessels (AIS)" : "Buques (AIS)"}</span>
                   </span>
                   <span className="font-mono-num text-[9.5px] text-[var(--hig-accent)]">
-                    {liveTelemetry?.marine?.count ?? 0}
+                    {liveTelemetry?.marine?.capped && liveTelemetry?.marine?.total_detected
+                      ? isEn
+                        ? `${liveTelemetry.marine.count} of ${liveTelemetry.marine.total_detected} (cap)`
+                        : `${liveTelemetry.marine.count} de ${liveTelemetry.marine.total_detected} (tope)`
+                      : liveTelemetry?.marine?.count ?? 0}
                   </span>
                 </div>
               )}
@@ -2871,8 +3242,18 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       {/* Bottom Floating HIG Dynamic Island Telemetry & Quick Actions */}
       <div
         className={`hig-glass-toolbar pointer-events-auto absolute max-sm:bottom-3 max-sm:left-2.5 max-sm:right-[62px] sm:bottom-4 ${
-          leftSidebarOpen && rightSidebarOpen ? "sm:left-[calc(50%-44px)]" : "sm:left-1/2"
-        } sm:max-w-[calc(100vw-240px)] sm:-translate-x-1/2 max-sm:px-3 sm:px-3.5 z-20 flex items-center justify-between sm:justify-center gap-2 rounded-full max-sm:min-h-[44px] py-1.5 text-[11.5px] whitespace-nowrap transition-all`}
+          leftSidebarOpen && rightSidebarOpen
+            ? "sm:left-[calc(50%-44px)]"
+            : rightSidebarOpen
+              ? "sm:left-[calc(50%-229px)] 2xl:left-[calc(50%-185px)]"
+              : leftSidebarOpen
+                ? "sm:left-[calc(50%+150px)]"
+                : "sm:left-1/2"
+        } ${
+          rightSidebarOpen
+            ? "sm:max-w-[calc(100vw-476px)] 2xl:max-w-[calc(100vw-240px)]"
+            : "sm:max-w-[calc(100vw-320px)] 2xl:max-w-[calc(100vw-240px)]"
+        } overflow-x-auto sm:-translate-x-1/2 max-sm:px-3 sm:px-2.5 2xl:px-3.5 z-20 flex items-center justify-between sm:justify-center gap-1.5 2xl:gap-2 rounded-full max-sm:min-h-[44px] py-1.5 text-[11.5px] whitespace-nowrap transition-all`}
       >
         <span className="flex items-center gap-1.5 font-mono-num text-[var(--hig-ink-2)] shrink-0">
           <Compass className="h-3.5 w-3.5 text-[var(--hig-accent)]" aria-hidden="true" />
@@ -2889,11 +3270,43 @@ export const AnalyticsMap3D: React.FC<Props> = ({
         {activeTourId ? (
           <>
             <span className="h-3 w-px bg-[var(--hig-divider)] shrink-0" />
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="flex items-center gap-1.5 font-medium text-[#BF5AF2] truncate">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                title={tourStepNote}
+                className="flex items-center gap-1.5 font-medium text-[#BF5AF2] truncate max-w-[260px]"
+              >
                 <Film className="h-3.5 w-3.5 text-[#BF5AF2] animate-pulse shrink-0" aria-hidden="true" />
                 <span className="truncate">{tourStepTitle || (isEn ? "3D Tour..." : "Vuelo 3D...")}</span>
               </span>
+              {tourStepNote && (
+                <span className="hidden xl:inline-block truncate max-w-[260px] text-[10.5px] text-[var(--hig-ink-2)]">
+                  · {tourStepNote}
+                </span>
+              )}
+              <button
+                type="button"
+                aria-label={isEn ? "Previous waypoint" : "Parada anterior"}
+                onClick={() => setTourStepIndex((i) => Math.max(0, i - 1))}
+                className="rounded-full bg-[var(--hig-pill-bg)] p-1 text-[var(--hig-ink)] hover:bg-[var(--hig-pill-hover)] cursor-pointer shrink-0"
+              >
+                <ChevronLeft className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                aria-label={tourPaused ? (isEn ? "Resume tour" : "Reanudar") : isEn ? "Pause tour" : "Pausa"}
+                onClick={() => setTourPaused((p) => !p)}
+                className="rounded-full bg-[var(--hig-pill-bg)] p-1 text-[var(--hig-ink)] hover:bg-[var(--hig-pill-hover)] cursor-pointer shrink-0"
+              >
+                {tourPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+              </button>
+              <button
+                type="button"
+                aria-label={isEn ? "Next waypoint" : "Siguiente parada"}
+                onClick={() => setTourStepIndex((i) => i + 1)}
+                className="rounded-full bg-[var(--hig-pill-bg)] p-1 text-[var(--hig-ink)] hover:bg-[var(--hig-pill-hover)] cursor-pointer shrink-0"
+              >
+                <ChevronRight className="h-3 w-3" />
+              </button>
               <button
                 type="button"
                 onClick={() => onStopTour?.()}
@@ -2914,10 +3327,21 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                     {terrain3dEnabled && terrainExaggeration > 0 && layers.buildings3d
                     ? loadingBuildings
                       ? isEn ? "Loading 3D..." : "Cargando 3D..."
-                      : `${fmtNumber(buildings.length, language)} / ${fmtNumber(scopeTotalBuildings, language)} ${isEn ? "visible (render cap)" : "visibles (tope de render)"}`
+                      : (
+                        <>
+                          {fmtNumber(buildings.length, language)}
+                          <span className="hidden 2xl:inline"> / {fmtNumber(scopeTotalBuildings, language)} vis.</span>
+                          <span className="2xl:hidden"> 3D</span>
+                        </>
+                      )
                     : tilesLoadedCount > 0
                       ? `${tilesLoadedCount} .glb tiles`
-                      : `${fmtNumber(buildings.length, language)} / ${fmtNumber(scopeTotalBuildings, language)}`}
+                      : (
+                        <>
+                          {fmtNumber(buildings.length, language)}
+                          <span className="hidden 2xl:inline"> / {fmtNumber(scopeTotalBuildings, language)}</span>
+                        </>
+                      )}
                 </span>
               </>
             )}
@@ -2934,7 +3358,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                   key={c.slug}
                   type="button"
                   onClick={() => onQuickJumpCity(c.slug)}
-                  className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors cursor-pointer ${c.cls}`}
+                  className={`rounded-full px-2 2xl:px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors cursor-pointer ${c.cls}`}
                 >
                   {c.label}
                 </button>
@@ -2987,7 +3411,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                   setToursMenuOpen((v) => !v);
                 }}
                 aria-expanded={toursMenuOpen}
-                className={`flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors cursor-pointer ${
+                className={`flex items-center gap-1.5 rounded-full px-2 2xl:px-2.5 py-0.5 text-[10.5px] font-semibold transition-colors cursor-pointer ${
                   toursMenuOpen
                     ? "bg-[var(--hig-accent)] text-white"
                     : "bg-[var(--hig-pill-bg)] text-[var(--hig-ink)] hover:bg-[var(--hig-pill-hover)]"
@@ -3049,10 +3473,10 @@ export const AnalyticsMap3D: React.FC<Props> = ({
               ? "Open CAD (.DXF UTM 12N), .OBJ 3D Mesh & BIM ISO 19650 exporter"
               : "Abrir exportador CAD (.DXF UTM 12N), Malla .OBJ 3D y BIM ISO 19650"
           }
-          className="hidden lg:flex items-center gap-1.5 rounded-full bg-[#FF9F0A]/15 px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--hig-amber)] hover:bg-[#FF9F0A]/25 transition-colors cursor-pointer shrink-0"
+          className="hidden lg:flex items-center gap-1.5 rounded-full bg-[#FF9F0A]/15 px-2 2xl:px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--hig-amber)] hover:bg-[#FF9F0A]/25 transition-colors cursor-pointer shrink-0"
         >
           <Box className="h-3 w-3" aria-hidden="true" />
-          <span>CAD / BIM / 3D</span>
+          <span>CAD<span className="hidden 2xl:inline"> / BIM</span> / 3D</span>
         </button>
       </div>
     </div>

@@ -14,7 +14,7 @@ from typing import Any
 from backend.config import get_chat_model, get_gemini_location, use_bigquery, use_vertex_strategist
 from backend.metadata_catalog import CANONICAL_KPI_RECONCILIATION
 from backend.params_bcs2050 import PARAMS_BCS2050, get_params_catalog
-from backend.spatial_chat_engine import detect_query_language, resolve_spatial_map_action
+from backend.spatial_chat_engine import _detect_all_geo_focuses, detect_query_language, resolve_spatial_map_action
 from backend.simulation_bridge import (
     answer_strategist_chat,
     compute_goal_gap,
@@ -95,6 +95,25 @@ def _extract_gemini_text(response: Any) -> str:
             if isinstance(ptxt, str) and ptxt.strip():
                 parts_out.append(ptxt.strip())
     return "\n".join(parts_out).strip()
+
+
+def _extract_gemini_stream_delta(response: Any) -> str:
+    """Extract streaming token text without stripping leading/trailing spaces (X-33)."""
+    txt = getattr(response, "text", None)
+    if isinstance(txt, str) and txt:
+        return txt
+    candidates = getattr(response, "candidates", None) or []
+    parts_out: list[str] = []
+    for cand in candidates:
+        content = getattr(cand, "content", None)
+        parts = getattr(content, "parts", None) or []
+        for part in parts:
+            if getattr(part, "thought", False):
+                continue
+            ptxt = getattr(part, "text", None)
+            if isinstance(ptxt, str) and ptxt:
+                parts_out.append(ptxt)
+    return "".join(parts_out)
 
 
 def retrieve_bigquery_rag_chunks(
@@ -494,7 +513,9 @@ def _prepare_strategist_state(
 ) -> dict[str, Any]:
     """Compute language-detected grounded context, spatial overlay, and deterministic fallback baseline."""
     lang = detect_query_language(query, fallback=language)
-    muni_filter = _scope_to_municipality(scope_id)
+    mentioned_focuses = _detect_all_geo_focuses(query, scope_id)
+    multi_muni = len(mentioned_focuses) >= 2
+    muni_filter = None if multi_muni else _scope_to_municipality(scope_id)
     summary = load_summary()
 
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -576,6 +597,16 @@ def _prepare_strategist_state(
             else "Sin dato (sin polígono CONABIO de manglar en la capa cargada)"
         )
 
+    compared_municipalities: list[dict[str, Any]] = []
+    seen_cmp: set[str] = set()
+    for mc, _lbl, _cam in mentioned_focuses:
+        if mc in muns and mc not in seen_cmp:
+            seen_cmp.add(mc)
+            m_row = dict(muns[mc])
+            compared_municipalities.append({"code": mc, **m_row})
+    if scope_id in muns and scope_id not in seen_cmp and compared_municipalities:
+        compared_municipalities.append({"code": scope_id, **dict(muns[scope_id])})
+
     params_catalog = get_params_catalog(language=lang)
     context_payload = {
         "scope": {
@@ -583,6 +614,7 @@ def _prepare_strategist_state(
             "scope_name": baseline["scope_name"],
             "municipality_metrics": raw_scope_meta,
         },
+        "compared_municipalities": compared_municipalities,
         "params_bcs2050": params_catalog,
         "spatial_map_visualization": (
             {
@@ -663,6 +695,7 @@ def _prepare_strategist_state(
         baseline=baseline,
         map_action=map_action,
         goal_gap=goal_gap,
+        compared_municipalities=compared_municipalities,
         lang=lang,
     )
 
@@ -678,6 +711,7 @@ def _prepare_strategist_state(
             "layers_to_enable": [],
             "layers_to_disable": ["aquifers", "tandeo", "waterNetworkLc", "anps", "poer", "hazardAtlas", "landTenure", "powerGrid"],
             "legend": [],
+            "cited_locations": [],
         }
 
     return {
@@ -685,6 +719,7 @@ def _prepare_strategist_state(
         "baseline": baseline,
         "map_action": map_action,
         "public_map_action": public_map_action,
+        "cited_locations": public_map_action.get("cited_locations") or [],
         "context_payload": context_payload,
         "rag_chunks": rag_chunks,
         "implan_ctx": implan_ctx,
@@ -700,6 +735,7 @@ def _build_grounded_fallback_markdown(
     baseline: dict[str, Any],
     map_action: dict[str, Any] | None,
     goal_gap: dict[str, Any],
+    compared_municipalities: list[dict[str, Any]] | None = None,
     lang: str,
 ) -> str:
     """Ensure deterministic responses satisfy quantitative A-04/A-05/G-04/G-10 checks offline or under Gemini errors."""
@@ -780,6 +816,45 @@ def _build_grounded_fallback_markdown(
                     f"**Línea Base SIBCS y Desalación (`params_bcs2050`):** Meta SWRO `{desal_lps:.0f} l/s` requiere "
                     f"`{desal_mw:.2f} MW` {tag_mod} con CAPEX `{desal_cap:,.1f} MDP` (`5.20 MDP/lps` {tag_mod})."
                 )
+    elif map_action and map_action.get("intent") == "flood_hazard" and ctx.get("top_surge_agebs"):
+        tag_mod = "[MODELED]" if lang == "en" else "[MODELADO]"
+        tag_of = "[OFFICIAL]" if lang == "en" else "[OFICIAL]"
+        surge_lines = "\n".join(
+            f"- **AGEB {r['ageb']} ({r['municipality']}):** `{float(r['surge_exposed_pct']):.1f}%` <6 m {tag_mod} · "
+            f"`{int(r['surge_exposed_buildings']):,}` {'buildings' if lang == 'en' else 'edificaciones'} {tag_of} · "
+            f"`{int(r['population_2025']):,}` {'res.' if lang == 'en' else 'hab.'} {tag_of}"
+            for r in ctx["top_surge_agebs"][:6]
+        )
+        parts.append(
+            (f"**Top Coastal Storm-Surge AGEBs (<6 m ASL):**\n{surge_lines}" if lang == "en" else f"**Principales AGEBs Expuestos a Marea de Tormenta (<6 msnm):**\n{surge_lines}")
+        )
+    elif map_action and map_action.get("intent") in ("walkable_15m", "walkable_15m_deficit") and ctx.get("agebs"):
+        tag_mod = "[MODELED]" if lang == "en" else "[MODELADO]"
+        w_lines = "\n".join(
+            f"- **AGEB {r['ageb']} ({r['municipality']}):** 15-Min `{r['city15_score']}/100` {tag_mod}"
+            + (f" · Salud `{int(r['nearest_health_m']):,} m` {tag_mod}" if r.get("nearest_health_m") is not None else "")
+            for r in ctx["agebs"][:6]
+        )
+        is_def = ctx.get("mode") == "underserved"
+        hdr = (
+            ("Worst 15-Min / Clinic Access AGEBs:" if is_def else "Top 15-Min Walkable AGEBs:")
+            if lang == "en"
+            else ("AGEBs con Peor Acceso a Clínicas / 15-Min:" if is_def else "Mejores AGEBs Ciudad 15-Min:")
+        )
+        parts.append(f"**{hdr}**\n{w_lines}")
+
+    if compared_municipalities and len(compared_municipalities) >= 2:
+        tag_of = "[OFFICIAL]" if lang == "en" else "[OFICIAL]"
+        tag_mod = "[MODELED]" if lang == "en" else "[MODELADO]"
+        if lang == "en":
+            hdr = "| Municipality | Pop. 2025 " + tag_of + " | 15-Min Score " + tag_mod + " | Roof Solar MW " + tag_mod + " | Buildings <6m " + tag_mod + " |\n| --- | ---: | ---: | ---: | ---: |"
+        else:
+            hdr = "| Municipio | Pob. 2025 " + tag_of + " | Puntaje 15-Min " + tag_mod + " | Solar Techos MW " + tag_mod + " | Edificios <6m " + tag_mod + " |\n| --- | ---: | ---: | ---: | ---: |"
+        rows = "\n".join(
+            f"| {m.get('name', m.get('code'))} | {int(m.get('population_2025') or 0):,} | {float(m.get('city15_score') or 0.0):.1f} | {float(m.get('solar_mw') or 0.0):,.1f} MW | {int(m.get('surge_exposed_buildings') or 0):,} |"
+            for m in compared_municipalities
+        )
+        parts.append(f"{hdr}\n{rows}")
 
     raw_base = baseline.get("answer_markdown") or ""
     if raw_base:
@@ -805,7 +880,9 @@ def _build_system_instruction(lang: str) -> str:
         "3. MISSING DATA: If `mangrove_buffer_ha` says No data / Sin dato or any metric is null, report 'Sin dato' / 'No data' explicitly — NEVER output 0.0 as [OFFICIAL]. "
         "4. QUANTITATIVE HOUSING QUERIES: When `spatial_map_visualization.intent == 'infill_housing'`, list at least 5 AGEBs from `top_infill_agebs` with their exact home counts AND state the total water demand in hm³/yr and the dotación/hab-viv factors used. "
         "5. SPATIAL LAYER ALIGNMENT: When `spatial_map_visualization` is null, briefly note 'Sin capa para esta consulta' / 'No map layer for this query'. Otherwise summarize what layer was just activated on the 3D map. "
-        "6. Keep the response concise and executive."
+        "6. MULTI-MUNICIPALITY COMPARISONS: Whenever `compared_municipalities` contains 2 or more municipalities, ALWAYS compare every listed municipality using its exact metrics (`population_2025`, `city15_score`, `solar_mw`, `surge_exposed_buildings`, etc.) in a clean Markdown table — NEVER answer 'Sin dato' for metrics present in `compared_municipalities`. "
+        "7. STORM SURGE / FLOOD QUERIES: When `spatial_map_visualization.details.top_surge_agebs` is present, cite at least 5 AGEBs with their exact `surge_exposed_pct` (%) and `surge_exposed_buildings`. "
+        "8. Keep the response concise and executive with clean Markdown headings, tables, and spaces between words."
     )
 
 
@@ -889,6 +966,7 @@ def answer_strategist_chat_grounded(
         "answer_markdown": answer_markdown,
         "fly_to": (prep["map_action"] or {}).get("fly_to") or prep["baseline"]["fly_to"],
         "map_action": prep["public_map_action"],
+        "cited_locations": prep["cited_locations"],
         "lineage": prep["lineage"],
     }
 
@@ -906,6 +984,7 @@ def stream_strategist_chat_grounded(
         {
             "type": "status",
             "step": "intent",
+            "eta_seconds": 8,
             "label": (
                 f"Detected language: {lang.upper()} · Resolving spatial intent…"
                 if lang == "en"
@@ -992,7 +1071,7 @@ def stream_strategist_chat_grounded(
                 config=genai_types.GenerateContentConfig(**gen_cfg_kwargs),
             )
             for chunk in stream_it:
-                delta = _extract_gemini_text(chunk)
+                delta = _extract_gemini_stream_delta(chunk)
                 if delta:
                     accumulated.append(delta)
                     yield json.dumps({"type": "delta", "text": delta}, ensure_ascii=False) + "\n"
@@ -1033,6 +1112,7 @@ def stream_strategist_chat_grounded(
         "answer_markdown": answer_markdown,
         "fly_to": (prep["map_action"] or {}).get("fly_to") or prep["baseline"]["fly_to"],
         "map_action": pub_ma,
+        "cited_locations": prep["cited_locations"],
         "lineage": prep["lineage"],
     }
     yield json.dumps({"type": "done", "payload": final_payload}, ensure_ascii=False) + "\n"

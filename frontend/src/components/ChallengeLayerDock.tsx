@@ -14,14 +14,31 @@ import {
   Search,
   X,
 } from "lucide-react";
-import type { AgebMetricKey, ChallengeId, H3ResolutionMode, LayerVisibility, ViewMode } from "../types/twin";
+import type {
+  AgebMetricKey,
+  CameraPreset,
+  ChallengeId,
+  EngineMode,
+  H3ResolutionMode,
+  LayerVisibility,
+  OverviewResponse,
+  ViewMode,
+} from "../types/twin";
 import { METRIC_CATALOG, getMetricGradientCss } from "../utils/colorScales";
+import { fmtNumber } from "../utils/formatters";
 import { IosSwitch } from "./IosSwitch";
 
 interface Props {
   collapsed: boolean;
   onToggleCollapse: () => void;
   viewMode?: ViewMode;
+  engineMode?: EngineMode;
+  overview?: OverviewResponse | null;
+  onSelectCity?: (slug: string) => void;
+  onSelectScope?: (scopeId: string, cam?: CameraPreset) => void;
+  onOpenScenarioTab?: () => void;
+  onSelectScenario?: (scenarioName: string) => void;
+  onSelectPlaybook?: (playbookId: string) => void;
   activeChallenge: ChallengeId;
   onSelectChallenge: (c: ChallengeId) => void;
   activeMetric: AgebMetricKey;
@@ -129,7 +146,7 @@ const LAYER_GROUPS: LayerGroupDef[] = [
       { key: "h3Grid", labelEs: "Malla Hexagonal Uber H3", labelEn: "Uber H3 Hex Grid", count: "R5–R9", dot: "bg-[#5856D6]" },
       { key: "buildings3d", labelEs: "Edificios 3D Reales", labelEn: "3D Real Buildings", count: "396,823", dot: "bg-[#007AFF]" },
       { key: "topographyContours", labelEs: "Curvas de Nivel (10m/200m)", labelEn: "Elevation Contours (10m/200m)", count: "5,724", dot: "bg-[#A2845E]" },
-      { key: "agebs", labelEs: "AGEBs City Science", labelEn: "City Science AGEBs", count: "1,155", dot: "bg-[#30D158]" },
+      { key: "agebs", labelEs: "AGEBs Ciencia Urbana", labelEn: "City Science AGEBs", count: "1,155", dot: "bg-[#30D158]" },
       { key: "zoning", labelEs: "Zonificación CUS/COS", labelEn: "PMDU Zoning CUS/COS", count: "79,515", dot: "bg-[#FF9F0A]" },
       { key: "landTenure", labelEs: "Ejidos RAN & Reservas", labelEn: "Ejidos & Land Reserves", count: "124", dot: "bg-[#B25000]" },
       { key: "parksPublicSpace", labelEs: "Parques y Acceso a Playas", labelEn: "Parks & Beach Access", count: "1,458", dot: "bg-[#34C759]" },
@@ -210,6 +227,38 @@ const CITIZEN_LAYER_KEYS: Set<keyof LayerVisibility> = new Set([
   "citizenPins",
 ]);
 
+// X-10: Explicitly zero non-preset layers so no preset ever leaves > 6 layers active
+const ALL_LAYERS_OFF: LayerVisibility = {
+  h3Grid: false,
+  buildings3d: false,
+  agebs: false,
+  zoning: false,
+  aquifers: false,
+  tandeo: false,
+  powerGrid: false,
+  services: false,
+  transit: false,
+  poer: false,
+  anps: false,
+  corridorArcs: false,
+  plannedProjects: false,
+  liveTelemetry: false,
+  airTraffic: false,
+  marineTraffic: false,
+  citizenPins: false,
+  waterNetworkLc: false,
+  arroyosRivers: false,
+  hazardAtlas: false,
+  parksPublicSpace: false,
+  landTenure: false,
+  mobilityArterials: false,
+  airportsPortsMarinas: false,
+  coastalEcosystems: false,
+  culturalHeritage: false,
+  wasteManagement: false,
+  topographyContours: false,
+};
+
 const LAYER_PRESETS: {
   id: string;
   labelEn: string;
@@ -221,22 +270,13 @@ const LAYER_PRESETS: {
     labelEn: "Default 3D",
     labelEs: "Base 3D",
     patch: {
+      ...ALL_LAYERS_OFF,
       h3Grid: true,
       buildings3d: true,
       topographyContours: true,
-      agebs: false,
-      powerGrid: true,
-      corridorArcs: true,
       plannedProjects: true,
       liveTelemetry: true,
-      airTraffic: true,
-      marineTraffic: true,
       citizenPins: true,
-      aquifers: false,
-      tandeo: false,
-      hazardAtlas: false,
-      anps: false,
-      zoning: false,
     },
   },
   {
@@ -244,14 +284,13 @@ const LAYER_PRESETS: {
     labelEn: "Water Stress",
     labelEs: "Crisis Agua",
     patch: {
+      ...ALL_LAYERS_OFF,
       aquifers: true,
       tandeo: true,
       waterNetworkLc: true,
       arroyosRivers: true,
       plannedProjects: true,
-      h3Grid: false,
-      agebs: false,
-      zoning: false,
+      agebs: true,
     },
   },
   {
@@ -259,6 +298,7 @@ const LAYER_PRESETS: {
     labelEn: "Climate & ANP",
     labelEs: "Clima y ANP",
     patch: {
+      ...ALL_LAYERS_OFF,
       hazardAtlas: true,
       anps: true,
       coastalEcosystems: true,
@@ -272,11 +312,12 @@ const LAYER_PRESETS: {
     labelEn: "Live Ops",
     labelEs: "Tráfico Vivo",
     patch: {
+      ...ALL_LAYERS_OFF,
       liveTelemetry: true,
       airTraffic: true,
       marineTraffic: true,
       airportsPortsMarinas: true,
-      corridorArcs: true,
+      mobilityArterials: true,
       transit: true,
     },
   },
@@ -291,6 +332,13 @@ export const ChallengeLayerDock: React.FC<Props> = ({
   collapsed,
   onToggleCollapse,
   viewMode = "technical",
+  engineMode = "deck3d",
+  overview = null,
+  onSelectCity,
+  onSelectScope,
+  onOpenScenarioTab,
+  onSelectScenario,
+  onSelectPlaybook,
   activeChallenge,
   onSelectChallenge,
   activeMetric,
@@ -327,6 +375,108 @@ export const ChallengeLayerDock: React.FC<Props> = ({
   const [citizenShowAllLayers, setCitizenShowAllLayers] = useState(false);
 
   const isCitizen = viewMode === "citizen" && !citizenShowAllLayers;
+  const isCesium = engineMode === "cesium3d";
+  const CESIUM_COMPATIBLE_LAYERS = new Set<keyof LayerVisibility>([
+    "buildings3d",
+    "liveTelemetry",
+    "airTraffic",
+    "marineTraffic",
+  ]);
+
+  const unifiedSearch = useMemo(() => {
+    const q = layerQuery.trim().toLowerCase();
+    if (!q) return { metrics: [], places: [], actions: [] };
+
+    const metrics = (Object.keys(METRIC_CATALOG) as AgebMetricKey[])
+      .map((k) => ({ key: k, meta: METRIC_CATALOG[k] }))
+      .filter(
+        ({ key, meta }) =>
+          key.toLowerCase().includes(q) ||
+          meta.label.toLowerCase().includes(q) ||
+          meta.shortLabel.toLowerCase().includes(q) ||
+          meta.shortLabelEn.toLowerCase().includes(q) ||
+          meta.unit.toLowerCase().includes(q),
+      )
+      .slice(0, 4);
+
+    const places: { id: string; label: string; kind: "city" | "scope" }[] = [];
+    if (overview) {
+      Object.values(overview.cities || {}).forEach((c) => {
+        if (c.name.toLowerCase().includes(q) || c.slug.includes(q)) {
+          places.push({ id: c.slug, label: c.name, kind: "city" });
+        }
+      });
+      Object.values(overview.municipalities || {}).forEach((m) => {
+        if (m.name.toLowerCase().includes(q)) {
+          places.push({ id: m.municipality_code, label: `${m.name} (Mun.)`, kind: "scope" });
+        }
+      });
+    }
+
+    const actionCatalog = [
+      {
+        id: "DIST-SOLAR",
+        labelEs: "Acción: Distrito Solar + BESS en Techos",
+        labelEn: "Action: Rooftop Solar + BESS District",
+        keywords: "solar pv techo microgrid energia bcs",
+        run: () => {
+          onSelectMetric("solar_mw");
+          if (!layers.agebs) onToggleLayer("agebs");
+          onOpenScenarioTab?.();
+        },
+      },
+      {
+        id: "SCEN-COMPACT",
+        labelEs: "Escenario: Compacta 15-Min & Resiliente 2050",
+        labelEn: "Scenario: Compact 15-Min & Resilient 2050",
+        keywords: "compacta 15-min infill escenario resiliente",
+        run: () => {
+          onSelectScenario?.("COMPACT_SUSTAINABLE_2050");
+          onOpenScenarioTab?.();
+        },
+      },
+      {
+        id: "SCEN-BAU",
+        labelEs: "Escenario: BAU Tendencial (Sprawl + Déficit)",
+        labelEn: "Scenario: BAU Baseline (Sprawl & Deficit)",
+        keywords: "bau tendencial sprawl deficit escenario",
+        run: () => {
+          onSelectScenario?.("BAU_TENDENCIAL");
+          onOpenScenarioTab?.();
+        },
+      },
+      {
+        id: "PB-SUPERBLOCK",
+        labelEs: "Playbook: Supermanzana Árida & Ciudad 15-Min",
+        labelEn: "Playbook: Arid Superblock & 15-Min City",
+        keywords: "supermanzana arida solar barcelona sombra",
+        run: () => {
+          onSelectPlaybook?.("BARCELONA_ARID_SUPERBLOCK");
+          onOpenScenarioTab?.();
+        },
+      },
+    ];
+
+    const actions = actionCatalog
+      .filter(
+        (a) =>
+          a.keywords.includes(q) ||
+          a.labelEs.toLowerCase().includes(q) ||
+          a.labelEn.toLowerCase().includes(q),
+      )
+      .slice(0, 4);
+
+    return { metrics, places: places.slice(0, 4), actions };
+  }, [
+    layerQuery,
+    layers.agebs,
+    onOpenScenarioTab,
+    onSelectMetric,
+    onSelectPlaybook,
+    onSelectScenario,
+    onToggleLayer,
+    overview,
+  ]);
 
   const filteredGroups = useMemo(() => {
     const q = layerQuery.trim().toLowerCase();
@@ -377,7 +527,9 @@ export const ChallengeLayerDock: React.FC<Props> = ({
               : isEn ? "5 Urban Challenges" : "5 Retos Urbanos"}
           </p>
           <h2 className="text-[15px] font-semibold tracking-tight text-[var(--hig-ink)]">
-            {viewMode === "citizen" ? (isEn ? "Map Explorer" : "Explorador") : "City Science"}
+            {viewMode === "citizen"
+              ? isEn ? "Map Explorer" : "Explorador del Mapa"
+              : isEn ? "City Science" : "Ciencia Urbana"}
           </h2>
         </div>
         <button
@@ -503,6 +655,8 @@ export const ChallengeLayerDock: React.FC<Props> = ({
         )}
 
         {/* Compact Collapsible 3D Terrain & Extrusion Controls */}
+        {/* 3D Terrain & Building Extrusion Controls (Hidden in Citizen Mode X-28, Disabled Note in Cesium X-14) */}
+        {viewMode !== "citizen" && (
         <div className="hig-content-group rounded-2xl overflow-hidden">
           <div className="flex items-center justify-between px-3 py-2.5">
             <button
@@ -593,9 +747,11 @@ export const ChallengeLayerDock: React.FC<Props> = ({
             </div>
           )}
         </div>
+        )}
 
-        {/* Uber H3 Multi-Resolution Spatial Grid Control Card */}
-        <div className="hig-content-group rounded-2xl p-3 space-y-2">
+        {/* Uber H3 Multi-Resolution Spatial Grid Control Card (Hidden in Citizen Mode X-28) */}
+        {viewMode !== "citizen" && (
+        <div className={`hig-content-group rounded-2xl p-3 space-y-2 ${isCesium ? "opacity-55 pointer-events-none" : ""}`}>
           <div className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--hig-ink)]">
               <Hexagon className="h-3.5 w-3.5 text-[#5856D6] shrink-0" aria-hidden="true" />
@@ -641,7 +797,7 @@ export const ChallengeLayerDock: React.FC<Props> = ({
                   <span className="font-mono-num text-[var(--hig-ink-2)]">
                     Res {activeH3Resolution}
                     {h3Stats && h3Stats.count > 0
-                      ? ` · ${h3Stats.hexAreaKm2} km²/hex · ${h3Stats.count.toLocaleString()} ${isEn ? "hex" : "celdas"}`
+                      ? ` · ${fmtNumber(h3Stats.hexAreaKm2, language, 2)} km²/hex · ${fmtNumber(h3Stats.count, language)} ${isEn ? "hex" : "celdas"}`
                       : ""}
                   </span>
                   {h3Loading && (
@@ -663,6 +819,19 @@ export const ChallengeLayerDock: React.FC<Props> = ({
             </>
           )}
         </div>
+        )}
+
+        {/* Photorealistic Globe Notice (X-14) */}
+        {isCesium && (
+          <div
+            role="note"
+            className="rounded-xl border border-[#FF9F0A]/45 bg-[#FF9F0A]/12 px-3 py-2 text-[10.5px] leading-snug text-[var(--hig-ink)]"
+          >
+            {isEn
+              ? "Photorealistic 3D Globe mode: analytical vector layers & H3 are unavailable here (switch to Analytical 3D to view them)."
+              : "Globo Fotorrealista activo: las capas vectoriales y H3 no aplican en este modo (cambia a 3D Analítico para verlas)."}
+          </div>
+        )}
 
         {/* Geospatial Layer Presets, Search & Toggles */}
         <div className="space-y-2">
@@ -719,15 +888,15 @@ export const ChallengeLayerDock: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Layer Search Bar */}
+          {/* Unified Search Bar (X-20: Layers + Variables + Places + Actions + Scenarios) */}
           <div className="ios-input flex items-center gap-1.5 rounded-full px-2.5 py-1.5">
             <Search className="h-3 w-3 text-[var(--hig-ink-3)] shrink-0" aria-hidden="true" />
             <input
               type="text"
               value={layerQuery}
               onChange={(e) => setLayerQuery(e.target.value)}
-              aria-label={isEn ? "Filter layers" : "Filtrar capas"}
-              placeholder={isEn ? "Filter 28 layers..." : "Filtrar 28 capas..."}
+              aria-label={isEn ? "Search layers, variables, places & actions" : "Buscar capas, variables, lugares y acciones"}
+              placeholder={isEn ? "Search layers, solar, cities..." : "Buscar capas, solar, ciudades, acciones..."}
               className="w-full bg-transparent text-[11px] text-[var(--hig-ink)] placeholder:text-[var(--hig-ink-3)] focus:outline-none"
             />
             {layerQuery && (
@@ -742,9 +911,80 @@ export const ChallengeLayerDock: React.FC<Props> = ({
             )}
           </div>
 
-          {filteredGroups.length === 0 ? (
+          {layerQuery.trim().length > 0 &&
+            (unifiedSearch.metrics.length > 0 ||
+              unifiedSearch.actions.length > 0 ||
+              unifiedSearch.places.length > 0) && (
+              <div className="hig-content-group rounded-2xl p-2.5 space-y-2 text-[11px]">
+                {unifiedSearch.metrics.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[9.5px] font-bold uppercase tracking-wide text-[var(--hig-ink-2)]">
+                      {isEn ? "Variables & Metrics" : "Variables e Indicadores"}
+                    </p>
+                    {unifiedSearch.metrics.map(({ key, meta }) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => {
+                          onSelectMetric(key);
+                          if (!layers.agebs) onToggleLayer("agebs");
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg bg-[var(--hig-pill-bg)] px-2 py-1 text-left hover:bg-[var(--hig-pill-hover)] cursor-pointer"
+                      >
+                        <span className="font-medium text-[var(--hig-ink)]">
+                          {isEn ? meta.shortLabelEn : meta.shortLabel}
+                        </span>
+                        <span className="text-[9.5px] text-[var(--hig-accent)] font-semibold">{meta.unit}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {unifiedSearch.actions.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[9.5px] font-bold uppercase tracking-wide text-[var(--hig-ink-2)]">
+                      {isEn ? "Actions & Scenarios" : "Acciones y Escenarios"}
+                    </p>
+                    {unifiedSearch.actions.map((act) => (
+                      <button
+                        key={act.id}
+                        type="button"
+                        onClick={act.run}
+                        className="flex w-full items-center justify-between rounded-lg bg-[var(--hig-pill-bg)] px-2 py-1 text-left font-medium text-[var(--hig-ink)] hover:bg-[var(--hig-pill-hover)] cursor-pointer"
+                      >
+                        <span>{isEn ? act.labelEn : act.labelEs}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {unifiedSearch.places.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-[9.5px] font-bold uppercase tracking-wide text-[var(--hig-ink-2)]">
+                      {isEn ? "Places & Municipalities" : "Lugares y Municipios"}
+                    </p>
+                    {unifiedSearch.places.map((pl) => (
+                      <button
+                        key={pl.id}
+                        type="button"
+                        onClick={() => {
+                          if (pl.kind === "city") onSelectCity?.(pl.id);
+                          else onSelectScope?.(pl.id);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg bg-[var(--hig-pill-bg)] px-2 py-1 text-left font-medium text-[var(--hig-ink)] hover:bg-[var(--hig-pill-hover)] cursor-pointer"
+                      >
+                        <span>{pl.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+          {filteredGroups.length === 0 &&
+          unifiedSearch.metrics.length === 0 &&
+          unifiedSearch.actions.length === 0 &&
+          unifiedSearch.places.length === 0 ? (
             <p className="py-4 text-center text-[11px] text-[var(--hig-ink-3)]">
-              {isEn ? "No matching layers found." : "Sin capas coincidentes."}
+              {isEn ? "No matching layers, variables or places found." : "Sin coincidencias en capas, variables o lugares."}
             </p>
           ) : (
             filteredGroups.map((grp) => {
@@ -774,12 +1014,24 @@ export const ChallengeLayerDock: React.FC<Props> = ({
                   {expanded && (
                     <div className="divide-y divide-[var(--hig-divider)] border-t border-[var(--hig-divider)]">
                       {grp.items.map((lc) => {
-                        const on = layers[lc.key];
+                        const unavailableInCesium = isCesium && !CESIUM_COMPATIBLE_LAYERS.has(lc.key);
+                        const on = layers[lc.key] && !unavailableInCesium;
                         const labelText = isEn ? lc.labelEn : lc.labelEs;
                         return (
                           <label
                             key={lc.key}
-                            className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] hover:bg-[var(--hig-pill-bg)] transition-colors cursor-pointer"
+                            title={
+                              unavailableInCesium
+                                ? isEn
+                                  ? "Unavailable in Photorealistic Globe mode"
+                                  : "No disponible en modo Globo Fotorrealista"
+                                : undefined
+                            }
+                            className={`flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] transition-colors ${
+                              unavailableInCesium
+                                ? "opacity-45 cursor-not-allowed"
+                                : "hover:bg-[var(--hig-pill-bg)] cursor-pointer"
+                            }`}
                           >
                             <span className="flex items-center gap-2 min-w-0">
                               <span
@@ -791,10 +1043,19 @@ export const ChallengeLayerDock: React.FC<Props> = ({
                               </span>
                             </span>
                             <span className="flex items-center gap-2 shrink-0">
-                              <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">{lc.count}</span>
+                              <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">
+                                {unavailableInCesium
+                                  ? isEn
+                                    ? "N/A"
+                                    : "No disp."
+                                  : lc.count}
+                              </span>
                               <IosSwitch
                                 checked={on}
-                                onChange={() => onToggleLayer(lc.key)}
+                                disabled={unavailableInCesium}
+                                onChange={() => {
+                                  if (!unavailableInCesium) onToggleLayer(lc.key);
+                                }}
                                 ariaLabel={labelText}
                                 accent="green"
                               />

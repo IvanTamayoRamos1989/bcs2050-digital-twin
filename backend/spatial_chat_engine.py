@@ -139,9 +139,33 @@ MUN_BBOXES: dict[str, tuple[float, float, float, float]] = {
 DEFAULT_STATE_CAM = {"lon": -111.45, "lat": 25.10, "zoom": 6.6, "pitch": 45.0, "bearing": -12.0}
 
 
-def _detect_geo_focus(q_low: str, scope_id: str) -> tuple[str | None, str | None, dict[str, Any] | None]:
+def _strip_accents(text: str) -> str:
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", (text or "").lower()) if not unicodedata.combining(ch)
+    )
+
+
+def _detect_all_geo_focuses(q_low: str, scope_id: str | None = None) -> list[tuple[str, str, dict[str, Any]]]:
+    q_norm = _strip_accents(q_low)
+    matches: list[tuple[str, str, dict[str, Any]]] = []
+    seen_codes: set[str] = set()
     for keywords, mcode, label, cam in GEO_FOCUS_MAP:
-        if any(k in q_low for k in keywords):
+        if mcode in seen_codes:
+            continue
+        if any(_strip_accents(k) in q_norm for k in keywords):
+            seen_codes.add(mcode)
+            matches.append((mcode, label, cam))
+    if not matches and scope_id and scope_id in MUN_BBOXES:
+        fallback_cams = {m: (l, c) for _, m, l, c in GEO_FOCUS_MAP if m == scope_id}
+        lbl, cam = fallback_cams.get(scope_id, (scope_id, DEFAULT_STATE_CAM))
+        matches.append((scope_id, lbl, cam))
+    return matches
+
+
+def _detect_geo_focus(q_low: str, scope_id: str) -> tuple[str | None, str | None, dict[str, Any] | None]:
+    q_norm = _strip_accents(q_low)
+    for keywords, mcode, label, cam in GEO_FOCUS_MAP:
+        if any(_strip_accents(k) in q_norm for k in keywords):
             return mcode, label, cam
     if scope_id in MUN_BBOXES:
         fallback_cams = {m: c for _, m, _, c in GEO_FOCUS_MAP if m == scope_id}
@@ -236,6 +260,62 @@ def _tag_feat(
     return {"type": "Feature", "geometry": feat["geometry"], "properties": props}
 
 
+def _feature_center(feat: dict[str, Any]) -> tuple[float, float] | None:
+    props = feat.get("properties") or {}
+    if props.get("centroid_lon") is not None and props.get("centroid_lat") is not None:
+        return float(props["centroid_lon"]), float(props["centroid_lat"])
+    try:
+        pt = shape(feat["geometry"]).centroid
+        if math.isfinite(pt.x) and math.isfinite(pt.y):
+            return round(float(pt.x), 5), round(float(pt.y), 5)
+    except Exception:
+        return None
+    return None
+
+
+def _finalize_map_action(action: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not action:
+        return None
+    hl = action.get("highlight_geojson")
+    feats = list((hl or {}).get("features") or []) if isinstance(hl, dict) else []
+    if feats:
+        raw_count = int(action.get("matched_count") or len(feats))
+        if raw_count != len(feats):
+            action["total_matched_count"] = raw_count
+        action["matched_count"] = len(feats)
+
+    if "cited_locations" not in action:
+        cited: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for feat in feats:
+            props = feat.get("properties") or {}
+            loc_id = str(props.get("cvegeo_ageb") or props.get("aquifer_code") or props.get("_ai_title") or "")
+            if not loc_id or loc_id in seen:
+                continue
+            center = _feature_center(feat)
+            if not center:
+                continue
+            seen.add(loc_id)
+            title = str(props.get("_ai_title") or (f"AGEB {loc_id}" if props.get("cvegeo_ageb") else loc_id))
+            muni = str(props.get("municipality_name") or "")
+            detail = str(props.get("_ai_detail") or "")
+            cited.append(
+                {
+                    "id": loc_id,
+                    "label": title,
+                    "municipality": muni,
+                    "detail": detail,
+                    "lon": center[0],
+                    "lat": center[1],
+                    "zoom": 13.8 if props.get("cvegeo_ageb") else 10.6,
+                }
+            )
+            if len(cited) >= 6:
+                break
+        action["cited_locations"] = cited
+    return action
+
+
 def resolve_spatial_map_action(
     *,
     query: str,
@@ -243,12 +323,29 @@ def resolve_spatial_map_action(
     language: str = "es",
 ) -> dict[str, Any] | None:
     """Resolve an Aino.world-style spatial prompt into executable map layers, highlights & camera."""
+    return _finalize_map_action(
+        _resolve_spatial_map_action_raw(query=query, scope_id=scope_id, language=language)
+    )
+
+
+def _resolve_spatial_map_action_raw(
+    *,
+    query: str,
+    scope_id: str = "03",
+    language: str = "es",
+) -> dict[str, Any] | None:
     q_low = (query or "").strip().lower()
     if not q_low:
         return None
+    q_ascii = _strip_accents(q_low)
     detected_lang = detect_query_language(query, fallback=language)
     is_en = detected_lang == "en"
-    muni_code, muni_label, muni_cam = _detect_geo_focus(q_low, scope_id)
+    all_focuses = _detect_all_geo_focuses(q_low, scope_id)
+    if len(all_focuses) >= 2:
+        muni_code, muni_label, muni_cam = None, " · ".join(f[1] for f in all_focuses), DEFAULT_STATE_CAM
+    else:
+        muni_code, muni_label, muni_cam = _detect_geo_focus(q_low, scope_id)
+    q_low = q_ascii
 
     # 0. Reset / Clear map filter
     if any(p in q_low for p in ("reset map", "clear filter", "clear map", "clear highlight", "limpiar mapa", "restablecer mapa", "quitar filtro")):
@@ -729,10 +826,10 @@ def resolve_spatial_map_action(
             },
         }
 
-    # 3. Flood, Surge & Cyclone Risk Zones
+    # 3. Flood, Surge & Cyclone Risk Zones (X-32: include top storm-surge exposed AGEBs)
     if any(p in q_low for p in (
-        "flood", "hurricane", "cyclone", "storm surge", "arroyo", "heatwave", "hazard", "inundacion",
-        "inundación", "huracan", "huracán", "marea", "riesgo", "calor", "ciclón", "ciclon", "+6m"
+        "flood", "hurricane", "cyclone", "storm surge", "surge", "arroyo", "heatwave", "hazard", "inundacion",
+        "huracan", "marea", "tormenta", "riesgo", "calor", "ciclon", "+6m", "6m"
     )):
         haz_fc = load_layer_geojson("hazard_atlas")
         feats = haz_fc.get("features") or []
@@ -740,22 +837,69 @@ def resolve_spatial_map_action(
             scoped = [f for f in feats if _in_bbox(f, MUN_BBOXES[muni_code])]
             if scoped:
                 feats = scoped
-        # Prioritize flood_tr100 & storm_surge first
         priority_order = {"flood_tr100": 0, "storm_surge": 1, "heatwave": 2, "erosion_site": 3, "cyclone_basin": 4}
-        feats_sorted = sorted(feats, key=lambda f: priority_order.get(str((f.get("properties") or {}).get("hazard_type")), 5))[:220]
+        feats_sorted = sorted(feats, key=lambda f: priority_order.get(str((f.get("properties") or {}).get("hazard_type")), 5))[:180]
+
+        agebs_all = load_layer_geojson("agebs").get("features") or []
+        if muni_code:
+            scoped_agebs = [f for f in agebs_all if str((f.get("properties") or {}).get("municipality_code") or "") == muni_code]
+            if scoped_agebs:
+                agebs_all = scoped_agebs
+        surge_agebs = sorted(
+            [
+                f
+                for f in agebs_all
+                if int((f.get("properties") or {}).get("surge_exposed_buildings") or 0) > 0
+                or float((f.get("properties") or {}).get("surge_exposed_pct") or 0.0) > 0.0
+            ],
+            key=lambda f: (
+                float((f.get("properties") or {}).get("surge_exposed_pct") or 0.0),
+                int((f.get("properties") or {}).get("surge_exposed_buildings") or 0),
+            ),
+            reverse=True,
+        )[:12]
 
         tagged = []
+        top_surge_items = []
+        for f in surge_agebs:
+            p = f.get("properties") or {}
+            pct = round(float(p.get("surge_exposed_pct") or 0.0), 1)
+            bld = int(p.get("surge_exposed_buildings") or 0)
+            pop = int(p.get("pobtot_2025_eic_calibrated") or 0)
+            top_surge_items.append(
+                {
+                    "ageb": p.get("cvegeo_ageb"),
+                    "municipality": p.get("municipality_name"),
+                    "surge_exposed_pct": pct,
+                    "surge_exposed_buildings": bld,
+                    "population_2025": pop,
+                }
+            )
+            tagged.append(
+                _tag_feat(
+                    f,
+                    fill=[234, 88, 12, 175],
+                    line=[255, 255, 255, 235],
+                    title=f"AGEB {p.get('cvegeo_ageb')} · {p.get('municipality_name')}",
+                    detail=(
+                        f"Surge <6m: {pct:.1f}% · {bld:,} bldgs · Pop {pop:,}"
+                        if is_en
+                        else f"Marea <6m: {pct:.1f}% · {bld:,} edificios · {pop:,} hab"
+                    ),
+                )
+            )
+
         counts_by_type: dict[str, int] = {}
         for f in feats_sorted:
             p = f.get("properties") or {}
             ht = str(p.get("hazard_type") or "hazard")
             counts_by_type[ht] = counts_by_type.get(ht, 0) + 1
             if ht == "flood_tr100":
-                fill, line = [220, 38, 38, 170], [255, 255, 255, 220]
+                fill, line = [220, 38, 38, 165], [255, 255, 255, 220]
             elif ht == "storm_surge":
-                fill, line = [234, 88, 12, 165], [255, 255, 255, 210]
+                fill, line = [234, 88, 12, 160], [255, 255, 255, 210]
             else:
-                fill, line = [245, 158, 11, 130], [180, 83, 9, 200]
+                fill, line = [245, 158, 11, 125], [180, 83, 9, 200]
             tagged.append(
                 _tag_feat(
                     f,
@@ -765,26 +909,29 @@ def resolve_spatial_map_action(
                     detail=f"{ht} · {p.get('severity') or p.get('source') or ''}",
                 )
             )
+        hl_fc = _fit_geojson_size(tagged)
+        shown_count = len(hl_fc.get("features") or [])
         cam = muni_cam or _compute_camera_from_features(tagged, DEFAULT_STATE_CAM)
         return {
             "intent": "flood_hazard",
-            "title": "Flood, Surge & Climate Hazards" if is_en else "Atlas de Riesgos e Inundación Tr=100",
-            "subtitle": f"{len(tagged)} hazard polygons highlighted" + (f" · {muni_label}" if muni_label else ""),
-            "matched_count": len(tagged),
-            "layers_to_enable": ["hazardAtlas", "arroyosRivers", "buildings3d"],
+            "title": "Flood, Surge & Climate Hazards" if is_en else "Atlas de Riesgos, Marea de Tormenta e Inundación Tr=100",
+            "subtitle": f"{shown_count} zonas y polígonos de riesgo" + (f" · {muni_label}" if muni_label else "") if not is_en else f"{shown_count} hazard zones & AGEBs" + (f" · {muni_label}" if muni_label else ""),
+            "matched_count": shown_count,
+            "layers_to_enable": ["agebs", "hazardAtlas", "arroyosRivers", "buildings3d"],
             "layers_to_disable": ["anps", "poer", "aquifers"],
             "active_challenge": "water_energy_climate",
             "active_metric": "surge_exposed_pct",
             "fly_to": cam,
             "legend": [
                 {"label": "Flood Hazard Tr=100" if is_en else "Inundación Tr=100", "color": "#DC2626"},
-                {"label": "Coastal Storm Surge (<6m)" if is_en else "Marea de Tormenta", "color": "#EA580C"},
+                {"label": "Coastal Storm Surge (<6m)" if is_en else "Marea de Tormenta (<6m)", "color": "#EA580C"},
                 {"label": "Arroyo Flash-Flood Channels" if is_en else "Cauces de Arroyos", "color": "#0091B2"},
             ],
-            "highlight_geojson": _fit_geojson_size(tagged),
+            "highlight_geojson": hl_fc,
             "analysis_context": {
-                "matched_hazard_features": len(tagged),
+                "matched_hazard_features": shown_count,
                 "breakdown_by_hazard_type": counts_by_type,
+                "top_surge_agebs": top_surge_items[:10],
                 "scope": muni_label or "Baja California Sur",
             },
         }
@@ -909,16 +1056,31 @@ def resolve_spatial_map_action(
             "analysis_context": {"top_solar_agebs": top_items[:8], "combined_top30_mw": round(total_mw, 1)},
         }
 
-    # 7. 15-Minute City & Essential Services
-    if any(p in q_low for p in ("15-min", "15 min", "walkable", "school", "clinic", "hospital", "service", "caminable", "escuela", "salud", "equipamiento")):
+    # 7. 15-Minute City & Essential Services (X-31: accent-folded + Spanish worst/clinic/service ranking)
+    if any(p in q_low for p in (
+        "15-min", "15 min", "walkable", "school", "clinic", "hospital", "service", "servicio",
+        "caminable", "escuela", "salud", "equipamiento", "desierto", "cuidado", "clinica"
+    )):
         agebs = load_layer_geojson("agebs").get("features") or []
         if muni_code:
             scoped = [f for f in agebs if str((f.get("properties") or {}).get("municipality_code") or "") == muni_code]
             if scoped:
                 agebs = scoped
-        want_deficit = any(w in q_low for w in ("low", "lack", "deficit", "underserved", "worst", "bajo", "carencia", "déficit", "menor"))
+        want_deficit = any(
+            w in q_low
+            for w in (
+                "low", "lack", "deficit", "underserved", "worst", "poor", "poorest",
+                "bajo", "carencia", "menor", "peor", "peores", "rezago", "desierto",
+                "lejos", "deficiente", "faltante", "sin acceso",
+            )
+        )
+        pool = (
+            [f for f in agebs if int((f.get("properties") or {}).get("pobtot_2025_eic_calibrated") or 0) >= 100]
+            if want_deficit
+            else agebs
+        ) or agebs
         ranked = sorted(
-            agebs,
+            pool,
             key=lambda f: float((f.get("properties") or {}).get("city15_score") or 0.0) * (1 if want_deficit else -1),
         )[:30]
         tagged = []
@@ -926,28 +1088,51 @@ def resolve_spatial_map_action(
         for f in ranked:
             p = f.get("properties") or {}
             c15 = float(p.get("city15_score") or 0.0)
-            fill = [239, 68, 68, 170] if want_deficit else [14, 165, 233, 170]
+            fill = [239, 68, 68, 175] if want_deficit else [14, 165, 233, 170]
+            nh = p.get("nearest_health_m")
+            nh_txt = f" · Salud {int(nh):,} m" if nh is not None else ""
             tagged.append(
                 _tag_feat(
                     f,
                     fill=fill,
                     line=[255, 255, 255, 230],
                     title=f"AGEB {p.get('cvegeo_ageb')} · {p.get('municipality_name')}",
-                    detail=f"15-Min Score: {c15:.1f}/100 · CSI: {p.get('city_science_index')}",
+                    detail=f"15-Min Score: {c15:.1f}/100{nh_txt} · CSI: {p.get('city_science_index')}",
                 )
             )
-            top_items.append({"ageb": p.get("cvegeo_ageb"), "municipality": p.get("municipality_name"), "city15_score": round(c15, 1)})
+            top_items.append(
+                {
+                    "ageb": p.get("cvegeo_ageb"),
+                    "municipality": p.get("municipality_name"),
+                    "city15_score": round(c15, 1),
+                    "nearest_health_m": nh,
+                    "population_2025": int(p.get("pobtot_2025_eic_calibrated") or 0),
+                }
+            )
         cam = muni_cam or _compute_camera_from_features(tagged, DEFAULT_STATE_CAM)
         return {
-            "intent": "walkable_15m",
-            "title": ("15-Min City Underserved Zones" if want_deficit else "Top 15-Minute Walkable Zones") if is_en else ("Zonas con Déficit 15-Min" if want_deficit else "Mejores Zonas Ciudad 15-Min"),
-            "subtitle": f"{len(tagged)} AGEBs + Essential Services & Transit",
+            "intent": "walkable_15m_deficit" if want_deficit else "walkable_15m",
+            "title": ("15-Min City Underserved Zones" if want_deficit else "Top 15-Minute Walkable Zones") if is_en else ("Zonas con Peor Acceso a Clínicas y Servicios 15-Min" if want_deficit else "Mejores Zonas Ciudad 15-Min"),
+            "subtitle": (
+                f"{len(tagged)} AGEBs + Essential Services & Transit"
+                if is_en
+                else f"{len(tagged)} AGEBs + Equipamiento y Transporte"
+            ),
             "matched_count": len(tagged),
             "layers_to_enable": ["agebs", "services", "transit"],
             "active_challenge": "urban_form_15m",
             "active_metric": "city15_score",
             "fly_to": cam,
-            "legend": [{"label": "15-Min Underserved" if want_deficit else "High 15-Min Accessibility", "color": "#EF4444" if want_deficit else "#0EA5E9"}],
+            "legend": [
+                {
+                    "label": (
+                        ("Worst Access / Underserved" if is_en else "Peor Acceso / Déficit de Servicios")
+                        if want_deficit
+                        else ("High 15-Min Accessibility" if is_en else "Alta Accesibilidad 15-Min")
+                    ),
+                    "color": "#EF4444" if want_deficit else "#0EA5E9",
+                }
+            ],
             "highlight_geojson": _fit_geojson_size(tagged),
             "analysis_context": {"mode": "underserved" if want_deficit else "highest", "agebs": top_items[:8]},
         }

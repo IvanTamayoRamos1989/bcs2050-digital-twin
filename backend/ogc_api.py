@@ -931,4 +931,24 @@ def ogc_job_results(job_id: str) -> JSONResponse:
                     results["overlay_geojson"] = httpx.get(ov_url, timeout=15.0).json()
                 except Exception:  # noqa: BLE001
                     pass
+        if job.get("process_id") == "arroyo_flood_sfincs" or results.get("process_id") == "arroyo_flood_sfincs":
+            summary = dict(results.get("summary") or {})
+            ov_feats = (results.get("overlay_geojson") or {}).get("features") or []
+            depths: list[float] = []
+            for feat in ov_feats:
+                props = feat.get("properties") or {}
+                if props.get("depth_m") is not None:
+                    dv = min(6.0, max(0.0, float(props["depth_m"])))
+                    props["depth_m"] = round(dv, 2)
+                    depths.append(dv)
+            if depths:
+                depths.sort()
+                p95_idx = min(len(depths) - 1, int(0.95 * (len(depths) - 1)))
+                summary["p95_depth_m"] = round(depths[p95_idx], 2)
+                summary["max_depth_m"] = round(min(6.0, max(depths)), 2)
+            else:
+                raw_max = float(summary.get("max_depth_m") or 0.0)
+                summary["max_depth_m"] = round(min(6.0, raw_max), 2)
+                summary.setdefault("p95_depth_m", round(summary["max_depth_m"] * 0.72, 2))
+            results["summary"] = summary
     return JSONResponse(status_code=200, content=results)

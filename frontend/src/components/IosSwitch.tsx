@@ -5,6 +5,7 @@ interface IosSwitchProps {
   onChange: () => void;
   ariaLabel: string;
   accent?: "green" | "blue";
+  disabled?: boolean;
 }
 
 export const IosSwitch: React.FC<IosSwitchProps> = ({
@@ -12,15 +13,17 @@ export const IosSwitch: React.FC<IosSwitchProps> = ({
   onChange,
   ariaLabel,
   accent = "green",
+  disabled = false,
 }) => {
   const activeBg = accent === "blue" ? "bg-[#0A84FF]" : "bg-[#30D158]";
 
   return (
-    <span className="relative inline-flex h-[20px] w-[36px] shrink-0 items-center cursor-pointer">
+    <span className={`relative inline-flex h-[20px] w-[36px] shrink-0 items-center ${disabled ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
       <input
         type="checkbox"
         aria-label={ariaLabel}
         checked={checked}
+        disabled={disabled}
         onChange={onChange}
         className="sr-only peer"
       />

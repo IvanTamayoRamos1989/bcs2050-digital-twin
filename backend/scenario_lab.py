@@ -9,6 +9,8 @@ and municipal fiscal (SHCP-CEPEP / Ramo 33) datasets.
 from __future__ import annotations
 
 import json
+import threading
+import time
 from typing import Any
 
 from backend.config import use_bigquery
@@ -38,6 +40,26 @@ _BENCHMARK_INDEX: dict[str, Any] = {
 
 _SWRO_MW_PER_LPS = desal_lps_to_mw(1.0)  # Canonical ~0.01368 MW/lps from 3.8 kWh/m³
 _SWRO_MDP_PER_LPS = DESAL_CAPEX_MDP_PER_LPS  # Canonical 5.20 MDP/lps (SHCP-CEPEP)
+
+_SL_CACHE_LOCK = threading.Lock()
+_PROFILE_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
+_LIMITS_CACHE: dict[tuple[str, bool, str], tuple[float, dict[str, Any]]] = {}
+_OPT_CACHE: dict[tuple[str, str, bool, str], tuple[float, dict[str, Any]]] = {}
+_SL_CACHE_TTL_SEC = 300.0
+
+
+def load_profile_cached(scope_id: str, use_bigquery_flag: bool) -> dict[str, Any]:
+    """Thread-safe 5-minute TTL cache for territory ontology profiles to eliminate repeated BigQuery latency (X-02)."""
+    key = (scope_id, bool(use_bigquery_flag))
+    now = time.monotonic()
+    with _SL_CACHE_LOCK:
+        hit = _PROFILE_CACHE.get(key)
+        if hit and (now - hit[0]) < _SL_CACHE_TTL_SEC:
+            return hit[1]
+    prof = load_territory_ontology_profile(scope_id, use_bigquery=use_bigquery_flag)
+    with _SL_CACHE_LOCK:
+        _PROFILE_CACHE[key] = (time.monotonic(), prof)
+    return prof
 
 
 def filter_agebs_for_scope(scope_id: str) -> list[dict[str, Any]]:
@@ -130,7 +152,7 @@ BEST_PRACTICE_PLAYBOOKS: list[dict[str, Any]] = [
         "base_scenario_name": "COMPACT_SUSTAINABLE_2050",
         "benchmark_ids": ["BENCH-PLAN-001", "BENCH-PLAN-002", "BENCH-PLAN-003"],
         "benchmark_cities": "Paris · Barcelona · Vienna",
-        "title_es": "Superzana Árida & Ciudad 15-Min",
+        "title_es": "Supermanzana Árida & Ciudad 15-Min",
         "title_en": "Arid Superblocks & 15-Min City",
         "doctrine_tag_es": "Infill 78% + 15-Min",
         "doctrine_tag_en": "78% Infill + 15-Min",
@@ -275,7 +297,13 @@ def compute_scope_data_limits(scope_id: str, language: str = "es") -> dict[str, 
     """Derive deterministic, real-data lever bounds and physical envelope for a BCS scope."""
     lang = "en" if str(language).strip().lower().startswith("en") else "es"
     bq_flag = use_bigquery()
-    profile = load_territory_ontology_profile(scope_id, use_bigquery=bq_flag)
+    lim_key = (scope_id, bq_flag, lang)
+    now = time.monotonic()
+    with _SL_CACHE_LOCK:
+        hit = _LIMITS_CACHE.get(lim_key)
+        if hit and (now - hit[0]) < _SL_CACHE_TTL_SEC:
+            return hit[1]
+    profile = load_profile_cached(scope_id, bq_flag)
     summary = load_summary()
     agebs = filter_agebs_for_scope(scope_id)
 
@@ -561,7 +589,7 @@ def compute_scope_data_limits(scope_id: str, language: str = "es") -> dict[str, 
         "grid_limiting_citation": f"CENACE SIBCS hosting {solar_data_max:.0f}% (substation sat. {sub_sat * 100:.0f}%)",
     }
 
-    return {
+    out_pack = {
         "scope_id": scope_id,
         "scope_name": scope_name,
         "data_envelope": {
@@ -587,6 +615,9 @@ def compute_scope_data_limits(scope_id: str, language: str = "es") -> dict[str, 
         "feasible_potential": feasible_potential,
         "lever_bounds": lever_bounds,
     }
+    with _SL_CACHE_LOCK:
+        _LIMITS_CACHE[lim_key] = (time.monotonic(), out_pack)
+    return out_pack
 
 
 def clamp_levers_to_data_limits(
@@ -862,9 +893,16 @@ def optimize_feasible_scenarios(
     """Search data-bounded lever space and return 3 Pareto-optimal BCS scenarios."""
     lang = "en" if str(language).strip().lower().startswith("en") else "es"
     obj_norm = objective if objective in {"balanced_sdi", "max_water", "low_capex"} else "balanced_sdi"
+    bq_flag = use_bigquery()
+    opt_key = (scope_id, obj_norm, bq_flag, lang)
+    now = time.monotonic()
+    with _SL_CACHE_LOCK:
+        hit = _OPT_CACHE.get(opt_key)
+        if hit and (now - hit[0]) < _SL_CACHE_TTL_SEC:
+            return hit[1]
     limits_pack = compute_scope_data_limits(scope_id, language=lang)
     lever_bounds = limits_pack["lever_bounds"]
-    profile = load_territory_ontology_profile(scope_id, use_bigquery=use_bigquery())
+    profile = load_profile_cached(scope_id, bq_flag)
 
     def _dmax(key: str) -> float:
         return float(lever_bounds[key]["data_max"])
@@ -1040,7 +1078,7 @@ def optimize_feasible_scenarios(
             opt["convergence_note"] = None
 
     selected = next((p for p in pareto_options if p["objective"] == obj_norm), pareto_options[0])
-    return {
+    out = {
         "scope_id": limits_pack["scope_id"],
         "scope_name": limits_pack["scope_name"],
         "selected_objective": selected["objective"],
@@ -1048,6 +1086,9 @@ def optimize_feasible_scenarios(
         "recommended_levers": selected["levers"],
         "pareto_options": pareto_options,
     }
+    with _SL_CACHE_LOCK:
+        _OPT_CACHE[opt_key] = (time.monotonic(), out)
+    return out
 
 
 def build_scenario_brief_export(

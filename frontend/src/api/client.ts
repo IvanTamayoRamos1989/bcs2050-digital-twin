@@ -177,7 +177,7 @@ export const TwinAPI = {
   streamChat: async (
     payload: { query: string; scope_id: string; scenario_name: string; language?: "es" | "en" },
     callbacks: {
-      onStatus?: (step: string, label: string) => void;
+      onStatus?: (step: string, label: string, etaSeconds?: number) => void;
       onLayerAction?: (mapAction: ChatResponse["map_action"]) => void;
       onDelta?: (chunk: string, accumulated: string) => void;
       onDone?: (result: ChatResponse) => void;
@@ -208,12 +208,13 @@ export const TwinAPI = {
           type?: string;
           step?: string;
           label?: string;
+          eta_seconds?: number;
           map_action?: ChatResponse["map_action"];
           text?: string;
           payload?: ChatResponse;
         };
         if (evt.type === "status" && evt.label) {
-          callbacks.onStatus?.(evt.step || "working", evt.label);
+          callbacks.onStatus?.(evt.step || "working", evt.label, evt.eta_seconds);
         } else if (evt.type === "layer_action") {
           callbacks.onLayerAction?.(evt.map_action || null);
         } else if (evt.type === "delta" && typeof evt.text === "string") {

@@ -351,9 +351,12 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
             </span>
             {(inspection.terrain_elevation_m != null || inspection.building?.ground_elev_m != null) && (
               <span className="rounded-full bg-[#30D158]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--hig-green)]">
-                {Math.round(
-                  Number(inspection.terrain_elevation_m ?? inspection.building?.ground_elev_m),
-                ).toLocaleString()}{" "}
+                {fmtNumber(
+                  Math.round(
+                    Number(inspection.terrain_elevation_m ?? inspection.building?.ground_elev_m),
+                  ),
+                  language,
+                )}{" "}
                 {isEn ? "m ASL" : "msnm"}
               </span>
             )}

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TwinAPI } from "./api/client";
 import { AnalyticsMap3D } from "./components/AnalyticsMap3D";
 import { ChallengeLayerDock } from "./components/ChallengeLayerDock";
@@ -7,6 +7,12 @@ import { ParticipationPanel } from "./components/ParticipationPanel";
 import { PhaseTelemetryPanel } from "./components/PhaseTelemetryPanel";
 import { TopCommandBar } from "./components/TopCommandBar";
 import { WebGLErrorBoundary } from "./components/WebGLErrorBoundary";
+import {
+  buildShareableUrl,
+  deriveScopeFromCoords,
+  parseUrlState,
+} from "./utils/territorySync";
+import { fmtNumber } from "./utils/formatters";
 
 const ArchitectureModal = lazy(() =>
   import("./components/ArchitectureModal").then((m) => ({ default: m.ArchitectureModal })),
@@ -18,7 +24,7 @@ const StrategistChatDrawer = lazy(() =>
   import("./components/StrategistChatDrawer").then((m) => ({ default: m.StrategistChatDrawer })),
 );
 import type {
-  ActivePhysicsOverlay,
+  ActionHighlightTarget,
   AerialTour,
   AgebMetricKey,
   AretianPhase,
@@ -40,7 +46,9 @@ import type {
   OgcPhysicsProcessId,
   OverviewResponse,
   ParticipationCategoryMeta,
+  PhysicsRunEntry,
   PmduConsultationPeriod,
+  PriorityActionCard,
   RecommendationsResponse,
   ScenarioOptimizeResponse,
   SensorThingRecord,
@@ -61,11 +69,11 @@ const INITIAL_LAYERS: LayerVisibility = {
   transit: false,
   poer: false,
   anps: false,
-  corridorArcs: true,
+  corridorArcs: false,
   plannedProjects: true,
   liveTelemetry: true,
-  airTraffic: true,
-  marineTraffic: true,
+  airTraffic: false,
+  marineTraffic: false,
   citizenPins: true,
   waterNetworkLc: false,
   arroyosRivers: false,
@@ -80,19 +88,23 @@ const INITIAL_LAYERS: LayerVisibility = {
   topographyContours: true,
 };
 
-const isSmallViewport = () => typeof window !== "undefined" && window.innerWidth < 1024;
+const isSmallViewport = () => typeof window !== "undefined" && window.innerWidth < 1600;
 
 export const App: React.FC = () => {
+  const initialUrl = useMemo(
+    () => (typeof window !== "undefined" ? parseUrlState(window.location.search) : {}),
+    [],
+  );
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [liveTelemetry, setLiveTelemetry] = useState<LiveTelemetrySummary | null>(null);
   const [sensorThings, setSensorThings] = useState<SensorThingRecord[]>([]);
-  const [phase, setPhase] = useState<AretianPhase>("diagnostics");
-  const [viewMode, setViewMode] = useState<ViewMode>("technical");
+  const [phase, setPhase] = useState<AretianPhase>(() => initialUrl.phase || "diagnostics");
+  const [viewMode, setViewMode] = useState<ViewMode>(() => initialUrl.mode || "technical");
   const [colorblindSafe, setColorblindSafe] = useState<boolean>(true);
-  const [scopeId, setScopeId] = useState<string>("03");
+  const [scopeId, setScopeId] = useState<string>(() => initialUrl.scope || "03");
   const [activeCitySlug, setActiveCitySlug] = useState<string>("");
-  const [engineMode, setEngineMode] = useState<EngineMode>("deck3d");
-  const [basemapMode, setBasemapMode] = useState<BasemapMode>("obsidian");
+  const [engineMode, setEngineMode] = useState<EngineMode>(() => initialUrl.engine || "deck3d");
+  const [basemapMode, setBasemapMode] = useState<BasemapMode>(() => initialUrl.basemap || "obsidian");
 
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(isSmallViewport);
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(isSmallViewport);
@@ -101,7 +113,16 @@ export const App: React.FC = () => {
   const [archInitialSection, setArchInitialSection] = useState<"governance" | "cad">("governance");
   const [chatOpen, setChatOpen] = useState(false);
   const [chatMounted, setChatMounted] = useState(false);
-  const [language, setLanguage] = useState<"es" | "en">("en");
+  const [language, setLanguage] = useState<"es" | "en">(() => {
+    if (initialUrl.lang) return initialUrl.lang;
+    try {
+      const saved = window.localStorage.getItem("bcs2050_lang");
+      if (saved === "es" || saved === "en") return saved;
+    } catch {
+      // ignore storage failure
+    }
+    return "es";
+  });
   const [theme, setTheme] = useState<"dark" | "light">("light");
   const [reduceTransparency, setReduceTransparency] = useState<boolean>(false);
   const [largeText, setLargeText] = useState<boolean>(false);
@@ -123,8 +144,15 @@ export const App: React.FC = () => {
   const [participationCategories, setParticipationCategories] = useState<ParticipationCategoryMeta[]>([]);
 
   const [activeChallenge, setActiveChallenge] = useState<ChallengeId>("urban_form_15m");
-  const [activeMetric, setActiveMetric] = useState<AgebMetricKey>("city_science_index");
-  const [layers, setLayers] = useState<LayerVisibility>(INITIAL_LAYERS);
+  const [activeMetric, setActiveMetric] = useState<AgebMetricKey>(() => initialUrl.metric || "city_science_index");
+  const [layers, setLayers] = useState<LayerVisibility>(() => {
+    if (!initialUrl.layers || initialUrl.layers.length === 0) return INITIAL_LAYERS;
+    const next = { ...INITIAL_LAYERS };
+    (Object.keys(next) as (keyof LayerVisibility)[]).forEach((k) => {
+      next[k] = initialUrl.layers!.includes(k);
+    });
+    return next;
+  });
   const [extrusionScale, setExtrusionScale] = useState<number>(1.0);
   const [agebs3dMode, setAgebs3dMode] = useState<boolean>(false);
   const [h3Resolution, setH3Resolution] = useState<H3ResolutionMode>("auto");
@@ -137,8 +165,13 @@ export const App: React.FC = () => {
   const [terrain3dEnabled, setTerrain3dEnabled] = useState<boolean>(true);
   const [terrainExaggeration, setTerrainExaggeration] = useState<number>(1.5);
 
-  const [cameraTarget, setCameraTarget] = useState<CameraPreset | null>(null);
+  const [cameraTarget, setCameraTarget] = useState<CameraPreset | null>(() => initialUrl.camera || null);
   const [inspection, setInspection] = useState<InspectResponse | null>(null);
+  const selectedAgebId =
+    inspection?.ageb && typeof inspection.ageb.cvegeo_ageb === "string"
+      ? inspection.ageb.cvegeo_ageb
+      : null;
+  const [siteDrawerOpen, setSiteDrawerOpen] = useState<boolean>(false);
 
   // Phase 2: Goals
   const [goalTargets, setGoalTargets] = useState({
@@ -151,7 +184,7 @@ export const App: React.FC = () => {
   const [goalGap, setGoalGap] = useState<GoalGapResponse | null>(null);
 
   // Phase 3: Scenarios (Best-Practice Playbooks & Data Bounds)
-  const [scenarioName, setScenarioName] = useState<string>("COMPACT_SUSTAINABLE_2050");
+  const [scenarioName, setScenarioName] = useState<string>(() => initialUrl.scenario || "COMPACT_SUSTAINABLE_2050");
   const [activePlaybookId, setActivePlaybookId] = useState<string | null>(null);
   const [enforceDataLimits, setEnforceDataLimits] = useState<boolean>(true);
   const [bestPractices, setBestPractices] = useState<BestPracticesResponse | null>(null);
@@ -161,10 +194,17 @@ export const App: React.FC = () => {
     targetYear: number;
     simulation: SimulationResponse;
   } | null>(null);
-  const [targetYear, setTargetYear] = useState<number>(2050);
+  const [targetYear, setTargetYear] = useState<number>(() => initialUrl.year || 2050);
   const [customLevers, setCustomLevers] = useState<Record<string, number>>({});
   const [simulation, setSimulation] = useState<SimulationResponse | null>(null);
+  const [previousScenarioSnapshot, setPreviousScenarioSnapshot] = useState<{
+    label: string;
+    sdi_score_100: number;
+    aquifer_effective_balance_hm3_yr: number;
+    sibcs_reserve_margin_pct: number;
+  } | null>(null);
   const [simLoading, setSimLoading] = useState<boolean>(false);
+  const [simProgressPct, setSimProgressPct] = useState<number>(0);
   const [paretoResult, setParetoResult] = useState<ScenarioOptimizeResponse | null>(null);
   const [optimizing, setOptimizing] = useState<boolean>(false);
   const [scenarioImpactMap, setScenarioImpactMap] = useState<boolean>(true);
@@ -179,17 +219,42 @@ export const App: React.FC = () => {
   const [viewportBbox, setViewportBbox] = useState<[number, number, number, number] | null>(null);
   const [viewportZoom, setViewportZoom] = useState<number>(6.4);
 
-  // Coupled Physics Workers (OGC API - Processes -> Cloud Run Jobs)
+  // Coupled Physics Workers (OGC API - Processes -> Cloud Run Jobs, X-05 multi-run history)
   const [physicsJobStatus, setPhysicsJobStatus] = useState<OgcPhysicsJobStatus | null>(null);
-  const [physicsOverlay, setPhysicsOverlay] = useState<ActivePhysicsOverlay | null>(null);
+  const [physicsRuns, setPhysicsRuns] = useState<PhysicsRunEntry[]>([]);
+  const [pickIsochroneOriginMode, setPickIsochroneOriginMode] = useState<boolean>(false);
   const [aiMapHighlight, setAiMapHighlight] = useState<ChatMapAction | null>(null);
   const [highlightedAgebCvegeo, setHighlightedAgebCvegeo] = useState<string | null>(null);
+  const [actionHighlight, setActionHighlight] = useState<ActionHighlightTarget | null>(null);
+  const [welcomeOpen, setWelcomeOpen] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    if (initialUrl.scope || initialUrl.camera) return false;
+    try {
+      return window.localStorage.getItem("bcs2050_welcomed") !== "1";
+    } catch {
+      return false;
+    }
+  });
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [compareAbOpen, setCompareAbOpen] = useState<boolean>(false);
+  const [toastAction, setToastAction] = useState<{ label: string; fn: () => void } | null>(null);
+
   const physicsRunTokenRef = useRef<number>(0);
   const preChatLayersRef = useRef<LayerVisibility | null>(null);
   const agebHighlightTimerRef = useRef<number | null>(null);
+  const simCacheRef = useRef<Map<string, SimulationResponse>>(new Map());
+  const simAbortRef = useRef<AbortController | null>(null);
+  const currentCamRef = useRef<CameraPreset>(
+    initialUrl.camera || { lon: -111.75, lat: 25.35, zoom: 6.4, pitch: 44, bearing: -14 },
+  );
 
   useEffect(() => {
     document.documentElement.lang = language;
+    try {
+      window.localStorage.setItem("bcs2050_lang", language);
+    } catch {
+      // ignore storage quota errors
+    }
   }, [language]);
 
   useEffect(() => {
@@ -205,19 +270,23 @@ export const App: React.FC = () => {
     document.documentElement.classList.toggle("hig-text-large", largeText);
   }, [largeText]);
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, action?: { label: string; fn: () => void }) => {
     setStatusToast(msg);
+    setToastAction(action || null);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => {
       setStatusToast(null);
-    }, 2800);
+      setToastAction(null);
+    }, action ? 4800 : 3000);
   }, []);
 
   const clearSelectionState = useCallback((clearPareto = false) => {
     setInspection(null);
+    setSiteDrawerOpen(false);
     setSelectedH3Index(null);
     setTrackedTarget(null);
     setHighlightedAgebCvegeo(null);
+    setActionHighlight(null);
     if (clearPareto) setParetoResult(null);
   }, []);
 
@@ -276,6 +345,15 @@ export const App: React.FC = () => {
               };
 
       const inputs = customInputs || defaultInputs;
+      const runOrigin: [number, number] | null =
+        typeof inputs.origin_lon === "number" && typeof inputs.origin_lat === "number"
+          ? [inputs.origin_lon, inputs.origin_lat]
+          : null;
+      const procLabelMap: Record<OgcPhysicsProcessId, string> = {
+        arroyo_flood_sfincs: "SFINCS",
+        network_isochrone_r5py: language === "en" ? "r5py Isochrones" : "Isócronas r5py",
+        water_network_wntr: "WNTR",
+      };
       setPhysicsJobStatus({ jobID: "dispatching...", processID: processId, status: "accepted" });
       try {
         const launch = await TwinAPI.executeOgcProcessAsync(processId, inputs);
@@ -291,8 +369,26 @@ export const App: React.FC = () => {
           if (st.status === "successful") {
             const res = await TwinAPI.getOgcJobResults(launch.jobID);
             if (physicsRunTokenRef.current !== token) return;
-            setPhysicsOverlay({ jobId: launch.jobID, processId, result: res });
-            if (res.camera) setCameraTarget({ ...res.camera });
+            const entry: PhysicsRunEntry = {
+              jobId: launch.jobID,
+              processId,
+              label: `${procLabelMap[processId]} · ${String(inputs.city_slug || inputs.pilot_id || scopeId)}`,
+              visible: true,
+              createdAt: new Date().toLocaleTimeString(language === "en" ? "en-US" : "es-MX", {
+                hour: "2-digit",
+                minute: "2-digit",
+              }),
+              origin: runOrigin,
+              result: res,
+              camera: res.camera,
+            };
+            // X-05: Keep prior runs visible simultaneously and NEVER move camera automatically
+            setPhysicsRuns((prev) => [entry, ...prev.filter((r) => r.jobId !== launch.jobID)].slice(0, 8));
+            showToast(
+              language === "en"
+                ? `${entry.label} added to map`
+                : `${entry.label} agregado al mapa`,
+            );
             return;
           }
           if (st.status === "failed") {
@@ -321,7 +417,7 @@ export const App: React.FC = () => {
         });
       }
     },
-    [activeCitySlug, customLevers, scopeId, simulation],
+    [activeCitySlug, customLevers, language, scopeId, showToast, simulation],
   );
 
   // Initial Overview Load, Participation Pins & Live Telemetry Polling
@@ -392,10 +488,66 @@ export const App: React.FC = () => {
     return () => ctrl.abort();
   }, [scopeId, language]);
 
-  // Refresh Scenario Simulation when scope, scenario, playbook, data-limits toggle, year, levers, or language change
+  // Refresh Scenario Simulation with cache + progress + Cancel (X-02, X-15)
+  const handleCancelSimulation = useCallback(() => {
+    if (simAbortRef.current) {
+      simAbortRef.current.abort();
+      simAbortRef.current = null;
+    }
+    setSimLoading(false);
+    setSimProgressPct(0);
+    showToast(language === "en" ? "Simulation cancelled" : "Simulación cancelada");
+  }, [language, showToast]);
+
   useEffect(() => {
-    setSimLoading(true);
+    const leversKey = Object.keys(customLevers).length
+      ? JSON.stringify(
+          Object.keys(customLevers)
+            .sort()
+            .reduce<Record<string, number>>((acc, k) => {
+              acc[k] = customLevers[k];
+              return acc;
+            }, {}),
+        )
+      : "";
+    const cacheKey = [
+      scopeId,
+      scenarioName,
+      targetYear,
+      enforceDataLimits ? "1" : "0",
+      activePlaybookId || "",
+      leversKey,
+      language,
+    ].join("|");
+
+    const hit = simCacheRef.current.get(cacheKey);
+    if (hit) {
+      setSimulation((prev) => {
+        if (prev && prev.scenario_meta.title !== hit.scenario_meta.title) {
+          setPreviousScenarioSnapshot({
+            label: prev.scenario_meta.title,
+            sdi_score_100: prev.active_year_snapshot.sdi_score_100,
+            aquifer_effective_balance_hm3_yr: prev.active_year_snapshot.aquifer_effective_balance_hm3_yr,
+            sibcs_reserve_margin_pct: prev.active_year_snapshot.sibcs_reserve_margin_pct,
+          });
+        }
+        return hit;
+      });
+      setSimLoading(false);
+      setSimProgressPct(100);
+      return;
+    }
+
+    if (simAbortRef.current) simAbortRef.current.abort();
     const ctrl = new AbortController();
+    simAbortRef.current = ctrl;
+    setSimLoading(true);
+    setSimProgressPct(16);
+
+    const progressTimer = window.setInterval(() => {
+      setSimProgressPct((pct) => (pct < 90 ? Math.min(92, pct + 9) : pct));
+    }, 180);
+
     const t = window.setTimeout(() => {
       TwinAPI.simulate(
         {
@@ -410,17 +562,32 @@ export const App: React.FC = () => {
         ctrl.signal,
       )
         .then((res) => {
-          if (!ctrl.signal.aborted) setSimulation(res);
+          if (ctrl.signal.aborted) return;
+          simCacheRef.current.set(cacheKey, res);
+          setSimulation((prev) => {
+            if (prev && prev.scenario_meta.title !== res.scenario_meta.title) {
+              setPreviousScenarioSnapshot({
+                label: prev.scenario_meta.title,
+                sdi_score_100: prev.active_year_snapshot.sdi_score_100,
+                aquifer_effective_balance_hm3_yr: prev.active_year_snapshot.aquifer_effective_balance_hm3_yr,
+                sibcs_reserve_margin_pct: prev.active_year_snapshot.sibcs_reserve_margin_pct,
+              });
+            }
+            return res;
+          });
+          setSimProgressPct(100);
         })
         .catch((err) => {
           if (!ctrl.signal.aborted) console.warn("Simulation error:", err);
         })
         .finally(() => {
+          window.clearInterval(progressTimer);
           if (!ctrl.signal.aborted) setSimLoading(false);
         });
-    }, 120);
+    }, 80);
     return () => {
       window.clearTimeout(t);
+      window.clearInterval(progressTimer);
       ctrl.abort();
     };
   }, [scopeId, scenarioName, targetYear, customLevers, enforceDataLimits, activePlaybookId, language]);
@@ -438,39 +605,90 @@ export const App: React.FC = () => {
     return () => ctrl.abort();
   }, [scopeId, language]);
 
+  // X-01: Single Atomic Territory Navigation Transaction (camera + scopeId + city + selection)
+  const navigateToLocation = useCallback(
+    (opts: {
+      cam?: CameraPreset | null;
+      scopeId?: string;
+      citySlug?: string;
+      preserveSelection?: boolean;
+      stopTour?: boolean;
+      trackedTarget?: TrackedTarget | null;
+      toastMsg?: string;
+    }) => {
+      if (opts.stopTour !== false) {
+        setActiveTourId(null);
+      }
+      if (!opts.preserveSelection) {
+        clearSelectionState(true);
+      }
+      const resolvedScope =
+        opts.scopeId ??
+        (opts.cam
+          ? deriveScopeFromCoords(opts.cam.lon, opts.cam.lat, opts.cam.zoom, scopeId)
+          : scopeId);
+      setScopeId(resolvedScope);
+      setActiveCitySlug(opts.citySlug ?? "");
+      if (opts.trackedTarget !== undefined) {
+        setTrackedTarget(opts.trackedTarget);
+        if (opts.trackedTarget) setSiteDrawerOpen(true);
+      }
+      if (opts.cam) {
+        currentCamRef.current = { ...opts.cam };
+        setCameraTarget({ ...opts.cam });
+      }
+      if (opts.toastMsg) showToast(opts.toastMsg);
+    },
+    [clearSelectionState, scopeId, showToast],
+  );
+
+  const handlePhaseChange = useCallback((nextPhase: AretianPhase) => {
+    setPhase(nextPhase);
+    // X-03: Collapse site drawer when switching analysis phase so tab KPIs show in first viewport
+    setSiteDrawerOpen(false);
+    setRightCollapsed(false);
+    if (typeof window !== "undefined" && window.innerWidth < 1600) {
+      setLeftCollapsed(true);
+      setChatOpen(false);
+    }
+  }, []);
+
   const handleScopeChange = useCallback(
     (newScope: string, cam?: CameraPreset) => {
-      setActiveTourId(null);
-      clearSelectionState(true);
-      setScopeId(newScope);
-      setActiveCitySlug("");
-      if (cam) {
-        setCameraTarget({ ...cam });
-      } else if (overview) {
-        const corMap: Record<string, CameraPreset> = {
+      let targetCam = cam;
+      if (!targetCam && overview) {
+        const corMap: Record<string, CameraPreset | undefined> = {
           "CORR-SUR-CABOS": overview.municipalities["03008"]?.camera,
           "CORR-CENTRO-LA-PAZ": overview.municipalities["03003"]?.camera,
           "CORR-VALLE-COMONDU": overview.municipalities["03001"]?.camera,
           "CORR-NORTE-LORETO-MULEGE": overview.municipalities["03009"]?.camera,
         };
-        if (corMap[newScope]) setCameraTarget({ ...corMap[newScope] });
+        targetCam = corMap[newScope] || overview.municipalities[newScope]?.camera;
       }
+      navigateToLocation({
+        cam: targetCam || undefined,
+        scopeId: newScope,
+        citySlug: "",
+      });
     },
-    [clearSelectionState, overview],
+    [navigateToLocation, overview],
   );
 
   const handleCityJump = useCallback(
     (citySlug: string) => {
-      setActiveTourId(null);
-      clearSelectionState(true);
-      setActiveCitySlug(citySlug);
-      if (!citySlug || !overview?.cities[citySlug]) return;
+      if (!citySlug || !overview?.cities[citySlug]) {
+        navigateToLocation({ citySlug: "" });
+        return;
+      }
       const city = overview.cities[citySlug];
-      setScopeId(city.municipality_code);
-      setCameraTarget({ ...city.camera });
-      showToast(`${city.name} · ${city.buildings_count.toLocaleString()} ${language === "en" ? "3D buildings" : "edificios 3D"}`);
+      navigateToLocation({
+        cam: city.camera,
+        scopeId: city.municipality_code,
+        citySlug,
+        toastMsg: `${city.name} · ${fmtNumber(city.buildings_count, language)} ${language === "en" ? "3D buildings" : "edificios 3D"}`,
+      });
     },
-    [clearSelectionState, language, overview, showToast],
+    [language, navigateToLocation, overview],
   );
 
   const handleToggleLayer = useCallback((k: keyof LayerVisibility) => {
@@ -498,12 +716,12 @@ export const App: React.FC = () => {
                 ? Math.round(res.building.ground_elev_m)
                 : null;
           setInspection({ ...res, terrain_elevation_m: resolvedElev });
+          setSiteDrawerOpen(true);
           setRightCollapsed(false);
-          if (typeof window !== "undefined" && window.innerWidth < 768) {
+          if (typeof window !== "undefined" && window.innerWidth < 1600) {
             setLeftCollapsed(true);
+            setChatOpen(false);
           }
-          // U-03: Preserve active scenario / goals / recommendations tab when clicking the map;
-          // PhaseTelemetryPanel renders the site inspector card non-destructively above active tabs.
         })
         .catch((err) => {
           console.warn("Inspect failed:", err);
@@ -512,11 +730,21 @@ export const App: React.FC = () => {
     [],
   );
 
-  const handleSelectScenario = useCallback((name: string) => {
-    setActivePlaybookId(null);
-    setScenarioName(name);
-    setCustomLevers({});
-  }, []);
+  const handleSelectScenario = useCallback(
+    (name: string) => {
+      setActivePlaybookId(null);
+      setScenarioName(name);
+      setCustomLevers({});
+      const titleMap: Record<string, string> = {
+        BAU_TENDENCIAL: language === "en" ? "BAU Baseline" : "BAU Tendencial",
+        COMPACT_SUSTAINABLE_2050: language === "en" ? "Compact 15-Min 2050" : "Compacta 15-Min 2050",
+        HIGH_GROWTH_TOURISM_STRESS: language === "en" ? "Tourism Stress" : "Aceleración Turística",
+        CLIMATE_SHOCK_IPCC_SSP585: language === "en" ? "IPCC SSP5-8.5 Shock" : "Choque Climático IPCC",
+      };
+      showToast(`${language === "en" ? "Scenario active" : "Escenario activo"}: ${titleMap[name] || name}`);
+    },
+    [language, showToast],
+  );
 
   const handleSelectPlaybook = useCallback(
     (playbookId: string) => {
@@ -655,21 +883,40 @@ export const App: React.FC = () => {
   );
 
   const handleFlyToAgebHighlight = useCallback(
-    (agebCvegeo: string, cam: CameraPreset) => {
-      setCameraTarget({ ...cam });
+    (agebCvegeo: string, cam: CameraPreset, card?: PriorityActionCard) => {
+      const targetScope = deriveScopeFromCoords(cam.lon, cam.lat, cam.zoom, scopeId);
+      navigateToLocation({
+        cam,
+        scopeId: targetScope,
+        preserveSelection: true,
+        toastMsg:
+          language === "en"
+            ? `Focused: AGEB ${agebCvegeo.slice(-4)} · ${card?.municipality || ""}`
+            : `Enfocado: AGEB ${agebCvegeo.slice(-4)} · ${card?.municipality || ""}`,
+      });
       setHighlightedAgebCvegeo(agebCvegeo);
+      if (card) {
+        setActionHighlight({
+          id: card.id,
+          agebCvegeo,
+          title: card.title,
+          municipality: card.municipality,
+          population2025: card.population_2025 ?? 0,
+          buildings3dCount: card.buildings_3d_count ?? 0,
+          camera: cam,
+          nearestHealth: card.nearest_health ?? null,
+          nearestTransit: card.nearest_transit ?? null,
+          expiresAt: Date.now() + 8000,
+        });
+      }
       if (agebHighlightTimerRef.current) window.clearTimeout(agebHighlightTimerRef.current);
       agebHighlightTimerRef.current = window.setTimeout(() => {
         setHighlightedAgebCvegeo(null);
-      }, 5200);
+        setActionHighlight(null);
+      }, 8000);
       handleInspectLocation(cam.lon, cam.lat, null, agebCvegeo);
-      showToast(
-        language === "en"
-          ? `3D Polygon highlighted: AGEB ${agebCvegeo.slice(-4)} (5s)`
-          : `Polígono 3D resaltado: AGEB ${agebCvegeo.slice(-4)} (5s)`,
-      );
     },
-    [handleInspectLocation, language, showToast],
+    [handleInspectLocation, language, navigateToLocation, scopeId],
   );
 
   const handleApplyMapAction = useCallback(
@@ -748,46 +995,47 @@ export const App: React.FC = () => {
       }
       if (action.fly_to) {
         setEngineMode("deck3d");
-        setCameraTarget({ ...action.fly_to });
+        navigateToLocation({
+          cam: action.fly_to,
+          preserveSelection: true,
+          scopeId:
+            action.scenario_action?.scope_id ||
+            deriveScopeFromCoords(action.fly_to.lon, action.fly_to.lat, action.fly_to.zoom, scopeId),
+        });
       }
     },
-    [clearAiOverlay, clearSelectionState, handleRunOptimize, language, layers, scopeId, showToast],
+    [clearAiOverlay, clearSelectionState, handleRunOptimize, language, layers, navigateToLocation, scopeId, showToast],
   );
 
   const handleStartTour = useCallback(
     (tourId: string) => {
       const target = tours.find((t) => t.id === tourId);
-      clearSelectionState(Boolean(target?.scope_id && target.scope_id !== scopeId));
-      setEngineMode("deck3d");
-      if (target?.scope_id) {
-        setScopeId(target.scope_id);
-      }
       const tourCityMap: Record<string, string> = {
         el_tezal: "cabo_san_lucas",
         la_paz_malecon: "la_paz",
         loreto_bahia: "loreto",
       };
-      if (tourCityMap[tourId]) {
-        setActiveCitySlug(tourCityMap[tourId]);
-      }
+      const firstWp = target?.waypoints?.[0];
+      navigateToLocation({
+        cam: firstWp
+          ? { lon: firstWp.lon, lat: firstWp.lat, zoom: firstWp.zoom, pitch: firstWp.pitch, bearing: firstWp.bearing }
+          : undefined,
+        scopeId: target?.scope_id || scopeId,
+        citySlug: tourCityMap[tourId] || "",
+        stopTour: false,
+      });
+      setEngineMode("deck3d");
       setActiveTourId(tourId);
     },
-    [clearSelectionState, scopeId, tours],
+    [navigateToLocation, scopeId, tours],
   );
 
   const handleResetStateView = useCallback(() => {
-    setActiveTourId(null);
-    setScopeId("03");
-    setActiveCitySlug("");
-    setInspection(null);
-    setTrackedTarget(null);
-    setSelectedH3Index(null);
-    setCameraTarget(
-      overview?.municipalities?.["03"]?.camera
-        ? { ...overview.municipalities["03"].camera }
-        : { lon: -111.75, lat: 25.35, zoom: 6.4, pitch: 44, bearing: -14 },
-    );
-  }, [overview]);
+    const cam = overview?.municipalities?.["03"]?.camera
+      ? { ...overview.municipalities["03"].camera }
+      : { lon: -111.75, lat: 25.35, zoom: 6.4, pitch: 44, bearing: -14 };
+    navigateToLocation({ cam, scopeId: "03", citySlug: "" });
+  }, [navigateToLocation, overview]);
 
   const handleMapClickForPin = useCallback((lon: number, lat: number) => {
     setPendingPinCoords({ lon, lat });
@@ -795,14 +1043,72 @@ export const App: React.FC = () => {
     setParticipationOpen(true);
   }, []);
 
+  const handleMapClickForIsochroneOrigin = useCallback(
+    (lon: number, lat: number) => {
+      setPickIsochroneOriginMode(false);
+      const targetScope = deriveScopeFromCoords(lon, lat, 13, scopeId);
+      const citySlug =
+        targetScope === "03008"
+          ? "cabo_san_lucas"
+          : targetScope === "03009"
+            ? "loreto"
+            : "la_paz";
+      void handleRunPhysicsProcess("network_isochrone_r5py", {
+        city_slug: citySlug,
+        walk_speed_kmh: 4.5,
+        max_minutes: 15,
+        include_transit: true,
+        origin_lon: lon,
+        origin_lat: lat,
+      });
+    },
+    [handleRunPhysicsProcess, scopeId],
+  );
+
+  const handleCopyShareUrl = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const shareUrl = buildShareableUrl({
+      origin: window.location.origin,
+      pathname: window.location.pathname,
+      scopeId,
+      camera: currentCamRef.current,
+      metric: activeMetric,
+      scenarioName,
+      targetYear,
+      phase,
+      layers,
+      selectedAgeb: selectedAgebId,
+      language,
+      viewMode,
+      engineMode,
+      basemapMode,
+    });
+    window.history.replaceState(null, "", shareUrl.replace(window.location.origin, ""));
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(shareUrl).catch(() => {});
+    }
+    showToast(language === "en" ? "Shareable view link copied" : "Enlace de vista copiado al portapapeles");
+  }, [
+    activeMetric,
+    basemapMode,
+    engineMode,
+    language,
+    layers,
+    phase,
+    scenarioName,
+    scopeId,
+    selectedAgebId,
+    showToast,
+    targetYear,
+    viewMode,
+  ]);
+
   const handleToggleLeft = useCallback(() => {
     setLeftCollapsed((c) => {
       const next = !c;
       if (!next && typeof window !== "undefined") {
-        if (window.innerWidth < 768) {
+        if (window.innerWidth < 1600) {
           setRightCollapsed(true);
-          setChatOpen(false);
-        } else if (window.innerWidth < 1180) {
           setChatOpen(false);
         }
       }
@@ -810,11 +1116,11 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const wasCompactRef = useRef<boolean>(typeof window !== "undefined" ? window.innerWidth < 768 : false);
+  const wasCompactRef = useRef<boolean>(typeof window !== "undefined" ? window.innerWidth < 1600 : false);
 
   useEffect(() => {
     const onResize = () => {
-      const compact = window.innerWidth < 768;
+      const compact = window.innerWidth < 1600;
       if (compact && !wasCompactRef.current) {
         setLeftCollapsed(true);
         setRightCollapsed(true);
@@ -829,7 +1135,7 @@ export const App: React.FC = () => {
   const handleToggleRight = useCallback(() => {
     setRightCollapsed((c) => {
       const next = !c;
-      if (!next && typeof window !== "undefined" && window.innerWidth < 768) {
+      if (!next && typeof window !== "undefined" && window.innerWidth < 1600) {
         setLeftCollapsed(true);
         setChatOpen(false);
       }
@@ -841,21 +1147,17 @@ export const App: React.FC = () => {
     setChatMounted(true);
     setChatOpen((o) => {
       const next = !o;
-      if (next && typeof window !== "undefined") {
-        if (window.innerWidth < 768) {
-          setLeftCollapsed(true);
-          setRightCollapsed(true);
-          setParticipationOpen(false);
-        } else if (window.innerWidth < 1180) {
-          setLeftCollapsed(true);
-        }
+      if (next && typeof window !== "undefined" && window.innerWidth < 1600) {
+        setLeftCollapsed(true);
+        setRightCollapsed(true);
+        setParticipationOpen(false);
       }
       return next;
     });
   }, []);
 
   const handleBeforeOpenPopover = useCallback(() => {
-    if (typeof window !== "undefined" && window.innerWidth < 768) {
+    if (typeof window !== "undefined" && window.innerWidth < 1600) {
       setLeftCollapsed(true);
       setRightCollapsed(true);
       setChatOpen(false);
@@ -878,16 +1180,31 @@ export const App: React.FC = () => {
       } else if (e.key === "/") {
         e.preventDefault();
         handleToggleChat();
+      } else if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      } else if (e.key === "Escape") {
+        setShortcutsOpen(false);
+        setPickIsochroneOriginMode(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleToggleLeft, handleToggleRight, handleToggleChat]);
 
-  const selectedAgebId =
-    inspection?.ageb && typeof inspection.ageb.cvegeo_ageb === "string"
-      ? inspection.ageb.cvegeo_ageb
-      : null;
+  const didHydrateSelectionRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (didHydrateSelectionRef.current) return;
+    if (initialUrl.sel && initialUrl.camera) {
+      didHydrateSelectionRef.current = true;
+      handleInspectLocation(initialUrl.camera.lon, initialUrl.camera.lat, null, initialUrl.sel);
+    }
+  }, [handleInspectLocation, initialUrl.camera, initialUrl.sel]);
+
+  const activePhysicsRuns = useMemo(
+    () => physicsRuns.filter((r) => r.visible),
+    [physicsRuns],
+  );
 
   const isSimStale =
     simLoading ||
@@ -931,7 +1248,11 @@ export const App: React.FC = () => {
               corridorArcs={overview?.corridor_arcs || []}
               liveTelemetry={liveTelemetry}
               sensorThings={sensorThings}
-              physicsOverlay={physicsOverlay}
+              physicsRuns={activePhysicsRuns}
+              pickIsochroneOriginMode={pickIsochroneOriginMode}
+              onMapClickForIsochroneOrigin={handleMapClickForIsochroneOrigin}
+              onCancelIsochroneOrigin={() => setPickIsochroneOriginMode(false)}
+              actionHighlight={actionHighlight}
               aiMapHighlight={aiMapHighlight}
               onClearAiHighlight={clearAiOverlay}
               citizenPins={citizenPins}
@@ -941,6 +1262,7 @@ export const App: React.FC = () => {
               onCancelPinPlacement={() => setPinPlacementMode(false)}
               selectedAgebId={selectedAgebId}
               highlightedAgebId={highlightedAgebCvegeo}
+              activeScopeId={scopeId}
               scopeTotalBuildings={
                 activeCitySlug && overview?.cities[activeCitySlug]
                   ? overview.cities[activeCitySlug].buildings_count
@@ -949,6 +1271,7 @@ export const App: React.FC = () => {
                     : overview?.state.buildings_3d_count || 396823
               }
               h3Resolution={h3Resolution}
+              onResetH3Auto={() => setH3Resolution("auto")}
               h3Extruded={h3Extruded}
               selectedH3Index={selectedH3Index}
               onSelectH3Index={setSelectedH3Index}
@@ -965,6 +1288,8 @@ export const App: React.FC = () => {
                 archOpen ||
                 participationOpen ||
                 chatOpen ||
+                shortcutsOpen ||
+                compareAbOpen ||
                 (typeof window !== "undefined" && window.innerWidth < 640 && (!leftCollapsed || !rightCollapsed))
               }
               onResetStateView={handleResetStateView}
@@ -973,9 +1298,16 @@ export const App: React.FC = () => {
               activeTourId={activeTourId}
               onStartTour={handleStartTour}
               onStopTour={() => setActiveTourId(null)}
-              onViewportChange={(bbox, z) => {
+              onTourWaypointChange={(wp) => {
+                const derived = deriveScopeFromCoords(wp.lon, wp.lat, wp.zoom, scopeId);
+                if (derived !== scopeId) setScopeId(derived);
+              }}
+              onViewportChange={(bbox, z, center) => {
                 setViewportBbox(bbox);
                 setViewportZoom(z);
+                if (center) {
+                  currentCamRef.current = { ...currentCamRef.current, lon: center[0], lat: center[1], zoom: z };
+                }
               }}
               onOpenExportModal={() => {
                 setArchInitialSection("cad");
@@ -1032,7 +1364,7 @@ export const App: React.FC = () => {
         liveActive={layers.liveTelemetry}
         onToggleLive={() => handleToggleLayer("liveTelemetry")}
         phase={phase}
-        onPhaseChange={setPhase}
+        onPhaseChange={handlePhaseChange}
         scopeId={scopeId}
         onScopeChange={handleScopeChange}
         activeCitySlug={activeCitySlug}
@@ -1100,26 +1432,34 @@ export const App: React.FC = () => {
         onToggleChat={handleToggleChat}
         language={language}
         onLanguageChange={setLanguage}
-        onFlyTo={(cam) => setCameraTarget({ ...cam })}
+        onFlyTo={(cam) => navigateToLocation({ cam, preserveSelection: true })}
+        onCopyShareUrl={handleCopyShareUrl}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onBeforeOpenPopover={handleBeforeOpenPopover}
         onTrackTarget={(lon, lat, elevM, label, detail, mode) => {
           const resolvedMode = mode || ((elevM ?? 0) > 25 ? "air" : "marine");
-          setTrackedTarget({
-            mode: resolvedMode,
-            label,
-            lon,
-            lat,
-            elevM,
-            detail: detail || "",
+          const flyZoom = resolvedMode === "air" ? 8.8 : 11.4;
+          const targetCam: CameraPreset = { lon, lat, zoom: flyZoom, pitch: 48, bearing: -14 };
+          const targetScope = deriveScopeFromCoords(lon, lat, flyZoom, scopeId);
+          navigateToLocation({
+            cam: targetCam,
+            scopeId: targetScope,
+            preserveSelection: false,
+            trackedTarget: {
+              mode: resolvedMode,
+              label,
+              lon,
+              lat,
+              elevM,
+              detail: detail || "",
+            },
+            toastMsg: `${language === "en" ? "Tracking" : "Siguiendo"} · ${label}`,
           });
           setRightCollapsed(false);
-          if (typeof window !== "undefined" && window.innerWidth < 768) {
+          if (typeof window !== "undefined" && window.innerWidth < 1600) {
             setLeftCollapsed(true);
+            setChatOpen(false);
           }
-          if (viewMode === "technical" && phase !== "diagnostics") {
-            setPhase("diagnostics");
-          }
-          showToast(`${language === "en" ? "Tracking" : "Siguiendo"} · ${label}`);
           const inBcsBounds =
             lon >= -115.6 && lon <= -109.2 && lat >= 22.8 && lat <= 28.1 && (elevM ?? 0) <= 500;
           if (inBcsBounds) {
@@ -1141,9 +1481,22 @@ export const App: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="hig-glass-popover pointer-events-none fixed left-1/2 bottom-[74px] z-30 -translate-x-1/2 rounded-full px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--hig-ink)] whitespace-nowrap"
+          className="hig-glass-popover fixed left-1/2 bottom-[74px] z-30 -translate-x-1/2 rounded-full px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--hig-ink)] flex items-center gap-2 whitespace-nowrap shadow-md"
         >
-          {statusToast}
+          <span>{statusToast}</span>
+          {toastAction && (
+            <button
+              type="button"
+              onClick={() => {
+                toastAction.fn();
+                setStatusToast(null);
+                setToastAction(null);
+              }}
+              className="rounded-full bg-[var(--hig-accent-soft)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--hig-accent)] hover:underline"
+            >
+              {toastAction.label}
+            </button>
+          )}
         </div>
       )}
 
@@ -1152,6 +1505,7 @@ export const App: React.FC = () => {
           collapsed={leftCollapsed}
           onToggleCollapse={handleToggleLeft}
           viewMode={viewMode}
+          engineMode={engineMode}
           activeChallenge={activeChallenge}
           onSelectChallenge={setActiveChallenge}
           activeMetric={activeMetric}
@@ -1165,6 +1519,12 @@ export const App: React.FC = () => {
             setLayers((prev) => ({ ...prev, ...patch }));
             showToast(label);
           }}
+          overview={overview}
+          onSelectCity={handleCityJump}
+          onSelectScope={handleScopeChange}
+          onOpenScenarioTab={() => handlePhaseChange("scenarios")}
+          onSelectScenario={handleSelectScenario}
+          onSelectPlaybook={handleSelectPlaybook}
           extrusionScale={extrusionScale}
           onExtrusionScaleChange={setExtrusionScale}
           terrain3dEnabled={terrain3dEnabled}
@@ -1200,14 +1560,17 @@ export const App: React.FC = () => {
             collapsed={rightCollapsed}
             onToggleCollapse={handleToggleRight}
             phase={phase}
-            onPhaseChange={setPhase}
+            onPhaseChange={handlePhaseChange}
             language={language}
             scopeId={scopeId}
             overview={overview}
             inspection={inspection}
+            siteDrawerOpen={siteDrawerOpen}
+            onCloseSiteDrawer={() => setSiteDrawerOpen(false)}
             onClearInspection={() => {
               setInspection(null);
               setSelectedH3Index(null);
+              setSiteDrawerOpen(false);
             }}
             trackedTarget={trackedTarget}
             onClearTrackedTarget={() => setTrackedTarget(null)}
@@ -1232,14 +1595,35 @@ export const App: React.FC = () => {
             onSyncPlaybookLayers={handleSyncPlaybookLayers}
             onExportScenarioBrief={handleExportScenarioBrief}
             scenarioImpactMap={scenarioImpactMap}
-            onToggleScenarioImpactMap={() => setScenarioImpactMap((v) => !v)}
+            onToggleScenarioImpactMap={() =>
+              setScenarioImpactMap((v) => {
+                const next = !v;
+                if (next) {
+                  setLayers((prev) => ({ ...prev, agebs: true }));
+                }
+                showToast(
+                  next
+                    ? language === "en"
+                      ? "3D Impact Map active: Scenario − BAU"
+                      : "Mapa Impacto 3D activado: Escenario − BAU"
+                    : language === "en"
+                      ? "3D Impact Map restored to baseline metric"
+                      : "Mapa Impacto 3D en vista estándar",
+                );
+                return next;
+              })
+            }
+            onOpenCompareAb={() => setCompareAbOpen(true)}
             targetYear={targetYear}
             onTargetYearChange={setTargetYear}
             customLevers={customLevers}
             onLeverChange={(k, v) => setCustomLevers((prev) => ({ ...prev, [k]: v }))}
             onResetLevers={() => setCustomLevers({})}
             simulation={simulation}
+            previousScenarioSnapshot={previousScenarioSnapshot}
             simLoading={isSimStale}
+            simProgressPct={simProgressPct}
+            onCancelSimulation={handleCancelSimulation}
             recommendations={recommendations}
             onClearActiveScenario={() => {
               setActivePlaybookId(null);
@@ -1247,15 +1631,38 @@ export const App: React.FC = () => {
               setCustomLevers({});
             }}
             onFlyToAgebHighlight={handleFlyToAgebHighlight}
-            physicsOverlay={physicsOverlay}
+            physicsRuns={physicsRuns}
             physicsJobStatus={physicsJobStatus}
             onRunPhysicsProcess={handleRunPhysicsProcess}
+            onTogglePhysicsRunVisible={(jobId) =>
+              setPhysicsRuns((prev) =>
+                prev.map((r) => (r.jobId === jobId ? { ...r, visible: !r.visible } : r)),
+              )
+            }
+            onFocusPhysicsRun={(run) => {
+              if (run.camera) {
+                navigateToLocation({ cam: run.camera, preserveSelection: true });
+              }
+            }}
+            onRemovePhysicsRun={(jobId) =>
+              setPhysicsRuns((prev) => prev.filter((r) => r.jobId !== jobId))
+            }
+            pickIsochroneOriginMode={pickIsochroneOriginMode}
+            onStartPickIsochroneOrigin={() => {
+              setPickIsochroneOriginMode(true);
+              showToast(
+                language === "en"
+                  ? "Click any point on the 3D map to compute 15-min isochrones"
+                  : "Haz clic en el mapa 3D para elegir el origen de isócronas",
+              );
+            }}
             onClearPhysicsOverlay={() => {
               physicsRunTokenRef.current += 1;
-              setPhysicsOverlay(null);
+              setPhysicsRuns([]);
               setPhysicsJobStatus(null);
+              setPickIsochroneOriginMode(false);
             }}
-            onFlyTo={(cam) => setCameraTarget({ ...cam })}
+            onFlyTo={(cam) => navigateToLocation({ cam, preserveSelection: true })}
           />
         )}
 
@@ -1274,7 +1681,7 @@ export const App: React.FC = () => {
         onSetManualCoords={setPendingPinCoords}
         onPinSubmitted={(pin) => setSessionSubmittedPins((prev) => [pin, ...prev])}
         onPinsUpdated={refreshParticipationPins}
-        onFlyTo={(cam) => setCameraTarget({ ...cam })}
+        onFlyTo={(cam) => navigateToLocation({ cam })}
       />
 
       {/* Slide-over AI Territorial Strategist */}
@@ -1290,7 +1697,7 @@ export const App: React.FC = () => {
             scenarioName={scenarioName}
             language={language}
             leftSidebarOpen={!leftCollapsed}
-            onFlyTo={(cam) => setCameraTarget({ ...cam })}
+            onFlyTo={(cam) => navigateToLocation({ cam, preserveSelection: true })}
             onApplyMapAction={handleApplyMapAction}
             onClearMapHighlight={clearAiOverlay}
           />
@@ -1311,6 +1718,284 @@ export const App: React.FC = () => {
             onStartTour={handleStartTour}
           />
         </Suspense>
+      )}
+
+      {/* X-18 First-Visit Onboarding Card (3 Steps + 3 Entry Doors) */}
+      {welcomeOpen && (
+        <aside
+          aria-label={language === "en" ? "Welcome Guide" : "Guía inicial"}
+          className="hig-glass-popover fixed bottom-[76px] right-4 z-30 w-[330px] max-w-[calc(100vw-2rem)] rounded-2xl border border-[var(--hig-border)] p-3.5 shadow-2xl"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--hig-accent)]">
+                {language === "en" ? "BCS 2050 Digital Twin" : "Gemelo Digital BCS 2050"}
+              </p>
+              <h2 className="mt-0.5 text-[13px] font-semibold text-[var(--hig-ink)]">
+                {language === "en"
+                  ? "Explore Baja California Sur in 3 steps"
+                  : "Explora Baja California Sur en 3 pasos"}
+              </h2>
+            </div>
+            <button
+              type="button"
+              aria-label={language === "en" ? "Close guide" : "Cerrar guía"}
+              onClick={() => {
+                setWelcomeOpen(false);
+                try {
+                  window.localStorage.setItem("bcs2050_welcomed", "1");
+                } catch {}
+              }}
+              className="rounded-lg px-2 py-0.5 text-[12px] text-[var(--hig-ink-2)] hover:bg-[var(--hig-pill)]"
+            >
+              ✕
+            </button>
+          </div>
+          <ol className="mt-2 space-y-1 text-[11px] text-[var(--hig-ink-2)]">
+            <li>
+              1.{" "}
+              {language === "en"
+                ? "Pick a municipality or click any zone to inspect."
+                : "Elige un municipio o haz clic en un AGEB del mapa."}
+            </li>
+            <li>
+              2.{" "}
+              {language === "en"
+                ? "Test water, infill & solar levers bounded by real data."
+                : "Prueba escenarios limitados por datos reales de agua y suelo."}
+            </li>
+            <li>
+              3.{" "}
+              {language === "en"
+                ? "Ask the AI Strategist to highlight risks & compare cities."
+                : "Pregunta al Estratega IA para comparar municipios en el mapa."}
+            </li>
+          </ol>
+          <div className="mt-2.5 grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setWelcomeOpen(false);
+                try { window.localStorage.setItem("bcs2050_welcomed", "1"); } catch {}
+                handlePhaseChange("diagnostics");
+              }}
+              className="rounded-lg border border-[var(--hig-border)] bg-[var(--hig-pill)] px-2 py-1.5 text-[11px] font-semibold text-[var(--hig-ink)] hover:border-[var(--hig-accent)]"
+            >
+              {language === "en" ? "Diagnose" : "Diagnosticar"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setWelcomeOpen(false);
+                try { window.localStorage.setItem("bcs2050_welcomed", "1"); } catch {}
+                handlePhaseChange("scenarios");
+              }}
+              className="rounded-lg border border-[var(--hig-border)] bg-[var(--hig-pill)] px-2 py-1.5 text-[11px] font-semibold text-[var(--hig-ink)] hover:border-[var(--hig-accent)]"
+            >
+              {language === "en" ? "Simulate" : "Simular"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setWelcomeOpen(false);
+                try { window.localStorage.setItem("bcs2050_welcomed", "1"); } catch {}
+                handleToggleChat();
+              }}
+              className="rounded-lg bg-[var(--hig-accent)] px-2 py-1.5 text-[11px] font-semibold text-white hover:opacity-95"
+            >
+              {language === "en" ? "Ask AI" : "Preguntar"}
+            </button>
+          </div>
+        </aside>
+      )}
+
+      {/* X-16 Keyboard & Camera Shortcuts Help Modal (?) */}
+      {shortcutsOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={language === "en" ? "Keyboard and map shortcuts" : "Atajos de mapa y teclado"}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
+          onClick={() => setShortcutsOpen(false)}
+        >
+          <div
+            className="hig-glass-popover w-full max-w-md rounded-2xl border border-[var(--hig-border)] p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--hig-border)] pb-2">
+              <h2 className="text-[13.5px] font-bold text-[var(--hig-ink)]">
+                {language === "en" ? "Navigation & Shortcuts" : "Navegación 3D y Atajos"}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(false)}
+                className="rounded-lg px-2 py-0.5 text-[12px] text-[var(--hig-ink-2)] hover:bg-[var(--hig-pill)]"
+              >
+                Esc ✕
+              </button>
+            </div>
+            <dl className="mt-3 space-y-2 text-[11.5px]">
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[var(--hig-ink-2)]">
+                  {language === "en" ? "Rotate & pitch 3D view" : "Rotar e inclinar vista 3D"}
+                </dt>
+                <dd className="rounded bg-[var(--hig-pill)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--hig-ink)]">
+                  {language === "en" ? "Right-click drag · Shift+Arrows" : "Clic der. + arrastrar · Shift+Flechas"}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[var(--hig-ink-2)]">
+                  {language === "en" ? "Toggle left Layers dock" : "Mostrar/ocultar panel Capas"}
+                </dt>
+                <dd className="rounded bg-[var(--hig-pill)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--hig-ink)]">
+                  [
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[var(--hig-ink-2)]">
+                  {language === "en" ? "Toggle right Analysis dock" : "Mostrar/ocultar panel Análisis"}
+                </dt>
+                <dd className="rounded bg-[var(--hig-pill)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--hig-ink)]">
+                  ]
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[var(--hig-ink-2)]">
+                  {language === "en" ? "Open AI Territorial Strategist" : "Abrir Estratega IA"}
+                </dt>
+                <dd className="rounded bg-[var(--hig-pill)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--hig-ink)]">
+                  /
+                </dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-[var(--hig-ink-2)]">
+                  {language === "en" ? "Close tooltip / cancel picker" : "Cerrar tooltip / cancelar selección"}
+                </dt>
+                <dd className="rounded bg-[var(--hig-pill)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--hig-ink)]">
+                  Esc
+                </dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      )}
+
+      {/* X-38 Side-by-Side Split A/B Scenario Comparison Modal */}
+      {compareAbOpen && pinnedScenario && simulation && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={language === "en" ? "Scenario A/B Comparison" : "Comparativa A/B de Escenarios"}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          onClick={() => setCompareAbOpen(false)}
+        >
+          <div
+            className="hig-glass-popover w-full max-w-3xl rounded-2xl border border-[var(--hig-border)] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--hig-border)] pb-3">
+              <div>
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--hig-accent)]">
+                  {language === "en" ? "Side-by-Side Scenario Comparison" : "Modo A/B · Comparativa Lado a Lado"}
+                </p>
+                <h2 className="text-[15px] font-bold text-[var(--hig-ink)]">
+                  {pinnedScenario.label} vs {simulation.scenario_meta.title} ({targetYear})
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompareAbOpen(false)}
+                className="rounded-lg border border-[var(--hig-border)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--hig-ink)] hover:bg-[var(--hig-pill)]"
+              >
+                {language === "en" ? "Close" : "Cerrar"}
+              </button>
+            </div>
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-left text-[12px]">
+                <thead>
+                  <tr className="border-b border-[var(--hig-border)] text-[10.5px] uppercase text-[var(--hig-ink-2)]">
+                    <th className="py-2 pr-3">{language === "en" ? "Indicator" : "Indicador"}</th>
+                    <th className="py-2 px-3">A · {pinnedScenario.label}</th>
+                    <th className="py-2 px-3">B · {simulation.scenario_meta.title}</th>
+                    <th className="py-2 pl-3 text-right">Δ (B − A)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--hig-border)] font-mono-num">
+                  {(() => {
+                    const a = pinnedScenario.simulation.active_year_snapshot;
+                    const b = simulation.active_year_snapshot;
+                    const rows = [
+                      {
+                        k: "SDI-100",
+                        av: a.sdi_score_100,
+                        bv: b.sdi_score_100,
+                        unit: "pts",
+                        dec: 1,
+                      },
+                      {
+                        k: language === "en" ? "Aquifer Balance" : "Balance Acuífero",
+                        av: a.aquifer_effective_balance_hm3_yr,
+                        bv: b.aquifer_effective_balance_hm3_yr,
+                        unit: "hm³/yr",
+                        dec: 2,
+                      },
+                      {
+                        k: language === "en" ? "SIBCS Grid Reserve" : "Reserva Red SIBCS",
+                        av: a.sibcs_reserve_margin_pct,
+                        bv: b.sibcs_reserve_margin_pct,
+                        unit: "%",
+                        dec: 1,
+                      },
+                      {
+                        k: language === "en" ? "Cumulative Sprawl" : "Expansión Periférica",
+                        av: a.cumulative_new_sprawl_ha,
+                        bv: b.cumulative_new_sprawl_ha,
+                        unit: "ha",
+                        dec: 0,
+                      },
+                      {
+                        k: language === "en" ? "Deployed Solar" : "Solar Distribuida",
+                        av: a.deployed_rooftop_solar_mw ?? 0,
+                        bv: b.deployed_rooftop_solar_mw ?? 0,
+                        unit: "MW",
+                        dec: 1,
+                      },
+                      {
+                        k: language === "en" ? "25-yr CAPEX" : "CAPEX 25 años",
+                        av: pinnedScenario.simulation.data_constraints?.scenario_capex_25yr_mdp ?? 0,
+                        bv: simulation.data_constraints?.scenario_capex_25yr_mdp ?? 0,
+                        unit: "MDP",
+                        dec: 0,
+                      },
+                    ];
+                    return rows.map((r) => {
+                      const d = r.bv - r.av;
+                      return (
+                        <tr key={r.k}>
+                          <td className="py-2 pr-3 font-sans font-medium text-[var(--hig-ink)]">{r.k}</td>
+                          <td className="py-2 px-3 text-[var(--hig-ink-2)]">
+                            {fmtNumber(r.av, language, r.dec)} {r.unit}
+                          </td>
+                          <td className="py-2 px-3 font-semibold text-[var(--hig-ink)]">
+                            {fmtNumber(r.bv, language, r.dec)} {r.unit}
+                          </td>
+                          <td
+                            className={`py-2 pl-3 text-right font-semibold ${
+                              d > 0 ? "text-[var(--hig-emerald)]" : d < 0 ? "text-[var(--hig-red)]" : "text-[var(--hig-ink-2)]"
+                            }`}
+                          >
+                            {d > 0 ? "+" : ""}
+                            {fmtNumber(d, language, r.dec)} {r.unit}
+                          </td>
+                        </tr>
+                      );
+                    });
+                  })()}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

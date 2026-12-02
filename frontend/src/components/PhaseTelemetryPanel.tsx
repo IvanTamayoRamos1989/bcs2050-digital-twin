@@ -7,9 +7,12 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Columns2,
   Download,
   Droplets,
   ExternalLink,
+  Eye,
+  EyeOff,
   Layers,
   Loader2,
   MapPin,
@@ -41,7 +44,6 @@ import {
   YAxis,
 } from "recharts";
 import type {
-  ActivePhysicsOverlay,
   AretianPhase,
   BestPracticesResponse,
   CameraPreset,
@@ -50,6 +52,8 @@ import type {
   OgcPhysicsJobStatus,
   OgcPhysicsProcessId,
   OverviewResponse,
+  PhysicsRunEntry,
+  PriorityActionCard,
   RecommendationsResponse,
   ScenarioOptimizeResponse,
   SimulationResponse,
@@ -74,6 +78,8 @@ interface Props {
   scopeId: string;
   overview: OverviewResponse | null;
   inspection: InspectResponse | null;
+  siteDrawerOpen?: boolean;
+  onCloseSiteDrawer?: () => void;
   onClearInspection: () => void;
   trackedTarget?: TrackedTarget | null;
   onClearTrackedTarget?: () => void;
@@ -110,19 +116,33 @@ interface Props {
   onExportScenarioBrief?: (format: "markdown" | "json") => void;
   scenarioImpactMap?: boolean;
   onToggleScenarioImpactMap?: () => void;
+  onOpenCompareAb?: () => void;
   targetYear: number;
   onTargetYearChange: (yr: number) => void;
   customLevers: Record<string, number>;
   onLeverChange: (k: string, val: number) => void;
   onResetLevers?: () => void;
   simulation: SimulationResponse | null;
+  previousScenarioSnapshot?: {
+    label: string;
+    sdi_score_100: number;
+    aquifer_effective_balance_hm3_yr: number;
+    sibcs_reserve_margin_pct: number;
+  } | null;
   simLoading?: boolean;
+  simProgressPct?: number;
+  onCancelSimulation?: () => void;
   recommendations: RecommendationsResponse | null;
   onClearActiveScenario?: () => void;
-  onFlyToAgebHighlight?: (agebCvegeo: string, cam: CameraPreset) => void;
-  physicsOverlay?: ActivePhysicsOverlay | null;
+  onFlyToAgebHighlight?: (agebCvegeo: string, cam: CameraPreset, card?: PriorityActionCard) => void;
+  physicsRuns?: PhysicsRunEntry[];
   physicsJobStatus?: OgcPhysicsJobStatus | null;
   onRunPhysicsProcess?: (processId: OgcPhysicsProcessId) => void;
+  onTogglePhysicsRunVisible?: (jobId: string) => void;
+  onFocusPhysicsRun?: (run: PhysicsRunEntry) => void;
+  onRemovePhysicsRun?: (jobId: string) => void;
+  pickIsochroneOriginMode?: boolean;
+  onStartPickIsochroneOrigin?: () => void;
   onClearPhysicsOverlay?: () => void;
   onFlyTo: (cam: CameraPreset) => void;
 }
@@ -177,6 +197,8 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
   scopeId,
   overview,
   inspection,
+  siteDrawerOpen = true,
+  onCloseSiteDrawer,
   onClearInspection,
   trackedTarget = null,
   onClearTrackedTarget,
@@ -202,24 +224,34 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
   onExportScenarioBrief,
   scenarioImpactMap = true,
   onToggleScenarioImpactMap,
+  onOpenCompareAb,
   targetYear,
   onTargetYearChange,
   customLevers,
   onLeverChange,
   onResetLevers,
   simulation,
+  previousScenarioSnapshot = null,
   simLoading = false,
+  simProgressPct = 0,
+  onCancelSimulation,
   recommendations,
   onClearActiveScenario,
   onFlyToAgebHighlight,
-  physicsOverlay,
+  physicsRuns = [],
   physicsJobStatus,
   onRunPhysicsProcess,
+  onTogglePhysicsRunVisible,
+  onFocusPhysicsRun,
+  onRemovePhysicsRun,
+  pickIsochroneOriginMode = false,
+  onStartPickIsochroneOrigin,
   onClearPhysicsOverlay,
   onFlyTo,
 }) => {
   const isEn = language === "en";
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const scenarioKpiRef = useRef<HTMLDivElement | null>(null);
   const [scenarioTab, setScenarioTab] = useState<"best_practices" | "canonical">("best_practices");
   const [showAdvancedLevers, setShowAdvancedLevers] = useState<boolean>(false);
   const [confirmLoadLeversOpen, setConfirmLoadLeversOpen] = useState<boolean>(false);
@@ -438,8 +470,8 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Deep Click-to-Inspect Territorial Dossier (shown non-destructively in any tab, U-03) */}
-        {inspection && (
+        {/* Dedicated Site Inspector Drawer (X-03: auto-collapses when switching tabs; X-13 Focus button) */}
+        {inspection && siteDrawerOpen && (
               <div className="hig-content-group rounded-2xl p-3.5 ring-1 ring-[var(--hig-accent)]/40 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 font-mono-num text-[11px] font-semibold text-[var(--hig-cyan)]">
@@ -460,7 +492,26 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     )}
                     <button
                       type="button"
-                      onClick={onClearInspection}
+                      onClick={() =>
+                        onFlyTo({
+                          lon: inspection.coordinates.lon,
+                          lat: inspection.coordinates.lat,
+                          zoom: 14.5,
+                          pitch: 56,
+                          bearing: -15,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-accent)]/15 px-2.5 py-0.5 text-[10.5px] font-semibold text-[var(--hig-accent)] hover:bg-[var(--hig-accent)]/25 cursor-pointer"
+                    >
+                      <Navigation className="h-2.5 w-2.5" aria-hidden="true" />
+                      <span>{isEn ? "View on map" : "Ver en mapa"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onCloseSiteDrawer) onCloseSiteDrawer();
+                        else onClearInspection();
+                      }}
                       className="rounded-full bg-[var(--hig-pill-bg)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)] cursor-pointer"
                     >
                       {isEn ? "Close" : "Cerrar"}
@@ -500,13 +551,16 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                       {isEn ? "homes" : "viv"} [{isEn ? "MODELED" : "MODELADO"}] · Solar: {fmtNumber(Number(inspection.ageb.solar_mw || 0), language, 1)} MW
                     </p>
                     {Boolean(inspection.ageb.infill_note || inspection.ageb.infill_formula) && (
-                      <p className="text-[9.5px] text-[var(--hig-ink-3)] leading-snug">
-                        {inspection.ageb.infill_note
-                          ? `${String(inspection.ageb.infill_note)} · `
-                          : ""}
-                        {String(inspection.ageb.infill_formula || "")}
-                        {inspection.ageb.infill_source ? ` · ${String(inspection.ageb.infill_source)}` : ""}
-                      </p>
+                      <details className="rounded-lg bg-black/[0.04] dark:bg-white/[0.04] px-2 py-1 text-[10px]">
+                        <summary className="cursor-pointer font-medium text-[var(--hig-accent)] select-none">
+                          {isEn ? "How it is calculated" : "Cómo se calcula"}
+                        </summary>
+                        <p className="mt-1 text-[var(--hig-ink-2)] leading-snug">
+                          {inspection.ageb.infill_note ? `${String(inspection.ageb.infill_note)} · ` : ""}
+                          {String(inspection.ageb.infill_formula || "")}
+                          {inspection.ageb.infill_source ? ` · ${String(inspection.ageb.infill_source)}` : ""}
+                        </p>
+                      </details>
                     )}
                   </div>
                 )}
@@ -660,7 +714,7 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
               </div>
               <div className="hig-content-group rounded-2xl p-3">
                 <p className="text-[10.5px] font-medium text-[var(--hig-ink-2)]">
-                  {isEn ? "3D Buildings · Pop." : "Edificios 3D · Pob."}
+                  {isEn ? "3D Buildings (Urban AGEBs) · Pop." : "Edificios 3D (AGEBs urbanos) · Pob."}
                 </p>
                 <p className="font-mono-num mt-1 text-[15px] font-semibold tracking-tight text-[var(--hig-ink)]">
                   {fmtNumber(activeStats.buildings, language)}{" "}
@@ -675,17 +729,23 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
               </div>
               <div className="hig-content-group rounded-2xl p-3">
                 <p className="text-[10.5px] font-medium text-[var(--hig-ink-2)]">
-                  {isEn ? "2050 Infill Capacity" : "Capacidad Infill 2050"}
+                  {isEn ? "2050 Feasible Infill (vs Tech)" : "Infill Factible 2050 (vs Téc.)"}
                 </p>
                 <p className="font-mono-num mt-1 text-[15px] font-semibold tracking-tight text-[var(--hig-green)]">
-                  +{fmtNumber(activeStats.infill, language)} {isEn ? "homes" : "viv"}
+                  +
+                  {fmtNumber(
+                    simulation?.data_constraints?.feasible_potential?.feasible_infill_homes ?? activeStats.infill,
+                    language,
+                  )}{" "}
+                  {isEn ? "feasible" : "factibles"}
                 </p>
                 <p className="font-mono-num mt-0.5 text-[10px] text-[var(--hig-ink-2)]">
-                  Solar: {fmtNumber(activeStats.solarMw, language, 1)} MW [{isEn ? "MODELED" : "MODELADO"}]
+                  {isEn ? "Tech PMDU:" : "Téc. PMDU:"} +{fmtNumber(activeStats.infill, language)} {isEn ? "homes" : "viv"} ·{" "}
+                  {fmtNumber(activeStats.solarMw, language, 1)} MW
                 </p>
                 {mun && (
-                  <p className="font-mono-num mt-0.5 text-[9px] text-[var(--hig-ink-3)]">
-                    {isEn ? "Mangrove:" : "Manglar:"}{" "}
+                  <p className="font-mono-num mt-0.5 text-[9.5px] text-[var(--hig-ink-3)]">
+                    {isEn ? "Municipal Mangrove (CONABIO):" : "Manglar (ámbito municipal · CONABIO):"}{" "}
                     {mun.mangrove_buffer_ha != null && mun.mangrove_buffer_ha > 0
                       ? `${fmtNumber(mun.mangrove_buffer_ha, language, 1)} ha`
                       : isEn
@@ -1214,7 +1274,10 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     <button
                       key={pb.id}
                       type="button"
-                      onClick={() => onSelectPlaybook?.(pb.id)}
+                      onClick={() => {
+                        onSelectPlaybook?.(pb.id);
+                        window.setTimeout(() => scenarioKpiRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 140);
+                      }}
                       className={`rounded-2xl p-2.5 text-left transition-all cursor-pointer min-h-[58px] ${
                         active
                           ? "bg-[var(--hig-accent)]/18 ring-1 ring-[var(--hig-accent)] text-[var(--hig-ink)]"
@@ -1247,7 +1310,10 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     <button
                       key={sc.id}
                       type="button"
-                      onClick={() => onSelectScenario(sc.id)}
+                      onClick={() => {
+                        onSelectScenario(sc.id);
+                        window.setTimeout(() => scenarioKpiRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 140);
+                      }}
                       className={`rounded-2xl p-2.5 text-left transition-all cursor-pointer min-h-[52px] ${
                         active
                           ? "bg-[var(--hig-accent)]/18 ring-1 ring-[var(--hig-accent)] text-[var(--hig-ink)]"
@@ -1363,9 +1429,38 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
               </div>
             </div>
 
+            {/* X-02 Non-blocking Simulation Progress Bar & Cancel Button */}
+            {simLoading && (
+              <div className="hig-content-group rounded-2xl p-2.5 space-y-1.5 border border-[var(--hig-accent)]/40">
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="flex items-center gap-1.5 font-semibold text-[var(--hig-accent)]">
+                    <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                    <span>
+                      {isEn ? "Simulating scenario..." : "Calculando escenario..."} {Math.round(simProgressPct)}%
+                    </span>
+                  </span>
+                  {onCancelSimulation && (
+                    <button
+                      type="button"
+                      onClick={onCancelSimulation}
+                      className="rounded-full bg-[#FF453A]/18 px-2.5 py-0.5 text-[10px] font-semibold text-[var(--hig-red)] hover:bg-[#FF453A]/28 cursor-pointer"
+                    >
+                      {isEn ? "Cancel" : "Cancelar"}
+                    </button>
+                  )}
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--hig-pill-bg)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--hig-accent)] transition-all duration-200"
+                    style={{ width: `${Math.max(8, Math.min(100, simProgressPct))}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             {simulation && (
               <>
-                <div className="hig-content-group rounded-2xl px-3 py-2 space-y-2">
+                <div ref={scenarioKpiRef} className="hig-content-group rounded-2xl px-3 py-2 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--hig-ink-2)] truncate">
                       {simLoading && <Loader2 className="h-3 w-3 animate-spin text-[var(--hig-accent)] shrink-0" />}
@@ -1384,6 +1479,16 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                       >
                         <Pin className="h-2.5 w-2.5" aria-hidden="true" />
                         <span>{isEn ? "Pin A" : "Fijar A"}</span>
+                      </button>
+                    )}
+                    {pinnedScenario && onOpenCompareAb && (
+                      <button
+                        type="button"
+                        onClick={onOpenCompareAb}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#5856D6]/18 hover:bg-[#5856D6]/28 px-2.5 py-1 min-h-[28px] max-sm:min-h-[44px] text-[9.5px] font-semibold text-[#5856D6] dark:text-[#7D7AFF] cursor-pointer"
+                      >
+                        <Columns2 className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>{isEn ? "Split A/B" : "Comparar A/B"}</span>
                       </button>
                     )}
                     {onToggleScenarioImpactMap && (
@@ -1485,6 +1590,29 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                       <span className="font-mono-num font-semibold">{dc?.scenario_capex_25yr_mdp ?? "-"} MDP</span>
                     </div>
                   </div>
+                )}
+
+                {previousScenarioSnapshot && !simLoading && (
+                  <p className="font-mono-num text-[9.5px] text-[var(--hig-ink-2)] text-center">
+                    Δ vs {previousScenarioSnapshot.label}: SDI{" "}
+                    <strong>
+                      {simulation.active_year_snapshot.sdi_score_100 - previousScenarioSnapshot.sdi_score_100 >= 0 ? "+" : ""}
+                      {(simulation.active_year_snapshot.sdi_score_100 - previousScenarioSnapshot.sdi_score_100).toFixed(1)}
+                    </strong>{" "}
+                    · {isEn ? "Aquifer" : "Acuífero"}{" "}
+                    <strong>
+                      {simulation.active_year_snapshot.aquifer_effective_balance_hm3_yr -
+                        previousScenarioSnapshot.aquifer_effective_balance_hm3_yr >=
+                      0
+                        ? "+"
+                        : ""}
+                      {(
+                        simulation.active_year_snapshot.aquifer_effective_balance_hm3_yr -
+                        previousScenarioSnapshot.aquifer_effective_balance_hm3_yr
+                      ).toFixed(2)}{" "}
+                      hm³
+                    </strong>
+                  </p>
                 )}
 
                 {simulation.breach_warnings.length > 0 && (
@@ -1740,21 +1868,21 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
           );
         })()}
 
-        {/* Coupled OGC Physics Simulation Workers (Cloud Run Jobs) */}
+        {/* Coupled OGC Physics Simulation Workers (X-05 Multi-Run History & Isochrone Origin Picker) */}
         {phase === "scenarios" && simulation && onRunPhysicsProcess && (
                   <div className="hig-content-group rounded-2xl p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-[var(--hig-cyan)]">
                         {isEn ? "OGC Physics Engines · Cloud Run Jobs" : "Motores Físicos OGC · Cloud Run Jobs"}
                       </span>
-                      {physicsOverlay && onClearPhysicsOverlay && (
+                      {physicsRuns.length > 0 && onClearPhysicsOverlay && (
                         <button
                           type="button"
                           onClick={onClearPhysicsOverlay}
                           className="flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] px-2 py-0.5 text-[10px] text-[var(--hig-ink-2)] hover:text-[var(--hig-red)] cursor-pointer"
                         >
                           <Trash2 className="h-3 w-3" />
-                          <span>{isEn ? "Clear" : "Limpiar"}</span>
+                          <span>{isEn ? "Clear all" : "Limpiar"}</span>
                         </button>
                       )}
                     </div>
@@ -1774,20 +1902,35 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                         </span>
                         <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">COG + Vector</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onRunPhysicsProcess("network_isochrone_r5py")}
-                        disabled={physicsJobStatus?.status === "accepted" || physicsJobStatus?.status === "running"}
-                        className="flex w-full items-center justify-between rounded-xl bg-[var(--hig-pill-bg)] px-2.5 py-2 text-left text-[11px] font-medium text-[var(--hig-ink)] hover:bg-[var(--hig-pill-hover)] disabled:opacity-50 transition-colors cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2">
-                          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#0A84FF]/18 text-[var(--hig-accent)]">
-                            <Route className="h-3.5 w-3.5" />
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onRunPhysicsProcess("network_isochrone_r5py")}
+                          disabled={physicsJobStatus?.status === "accepted" || physicsJobStatus?.status === "running"}
+                          className="flex flex-1 items-center justify-between rounded-xl bg-[var(--hig-pill-bg)] px-2.5 py-2 text-left text-[11px] font-medium text-[var(--hig-ink)] hover:bg-[var(--hig-pill-hover)] disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2">
+                            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#0A84FF]/18 text-[var(--hig-accent)]">
+                              <Route className="h-3.5 w-3.5" />
+                            </span>
+                            <span>{isEn ? "15-Min Isochrones (r5py)" : "Isócronas 15-Min (r5py)"}</span>
                           </span>
-                          <span>{isEn ? "15-Min Road Isochrones (r5py)" : "Isócronas Red Vial 15-Min (r5py)"}</span>
-                        </span>
-                        <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">Dijkstra</span>
-                      </button>
+                        </button>
+                        {onStartPickIsochroneOrigin && (
+                          <button
+                            type="button"
+                            onClick={onStartPickIsochroneOrigin}
+                            aria-pressed={pickIsochroneOriginMode}
+                            className={`rounded-xl px-2.5 py-2 text-[10px] font-semibold cursor-pointer shrink-0 ${
+                              pickIsochroneOriginMode
+                                ? "bg-[#30D158] text-[#050507]"
+                                : "bg-[var(--hig-accent)]/16 text-[var(--hig-accent)] hover:bg-[var(--hig-accent)]/25"
+                            }`}
+                          >
+                            {isEn ? "Pick Origin" : "Elige origen"}
+                          </button>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => onRunPhysicsProcess("water_network_wntr")}
@@ -1822,48 +1965,101 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                         {physicsJobStatus.error && (
                           <p className="text-[10px] text-[var(--hig-red)]">{physicsJobStatus.error}</p>
                         )}
-                        {physicsOverlay?.jobId === physicsJobStatus.jobID && (
-                          <div className="space-y-1 pt-0.5 text-[var(--hig-ink-2)] font-mono-num text-[10px]">
-                            {physicsOverlay.processId === "arroyo_flood_sfincs" && (
-                              <p>
-                                {isEn ? "Exposed bldgs (>0.3m):" : "Edif. expuestos (>0.3m):"}{" "}
-                                <strong className="text-[var(--hig-red)]">
-                                  {Number(physicsOverlay.result.summary.buildings_exposed_gt_03m || 0).toLocaleString()}
-                                </strong>{" "}
-                                · {isEn ? "Max" : "Máx"}: {String(physicsOverlay.result.summary.max_depth_m)} m
-                              </p>
-                            )}
-                            {physicsOverlay.processId === "network_isochrone_r5py" && (
-                              <p>
-                                {isEn ? "15m area:" : "Área 15m:"}{" "}
-                                <strong className="text-[var(--hig-accent)]">{String(physicsOverlay.result.summary.area_15m_ha)} ha</strong>{" "}
-                                · {isEn ? "Network score:" : "Score red:"} {String(physicsOverlay.result.summary.network_15m_score)} pts (Δ{" "}
-                                {String(physicsOverlay.result.summary.score_delta_network_vs_euclid)})
-                              </p>
-                            )}
-                            {physicsOverlay.processId === "water_network_wntr" && (
-                              <p>
-                                {isEn ? "Pressure:" : "Presión:"}{" "}
-                                <strong className="text-[var(--hig-cyan)]">
-                                  {String(physicsOverlay.result.summary.baseline_mean_pressure_m)} →{" "}
-                                  {String(physicsOverlay.result.summary.scenario_mean_pressure_m)} m
-                                </strong>{" "}
-                                · {isEn ? "Sectors ≥15m:" : "Sectores ≥15m:"} {String(physicsOverlay.result.summary.nodes_restored_above_15m)}
-                              </p>
-                            )}
-                            {physicsOverlay.result.artifact_urls?.flood_depth_cog && (
-                              <a
-                                href={physicsOverlay.result.artifact_urls.flood_depth_cog}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[var(--hig-accent)] hover:underline"
-                              >
-                                <span>COG GeoTIFF</span>
-                                <ExternalLink className="h-2.5 w-2.5" />
-                              </a>
-                            )}
+                      </div>
+                    )}
+
+                    {physicsRuns.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-[var(--hig-ink-2)]">
+                          {isEn ? `Run History (${physicsRuns.length})` : `Historial de Corridas (${physicsRuns.length})`}
+                        </p>
+                        {physicsRuns.map((run) => (
+                          <div
+                            key={run.jobId}
+                            className="rounded-xl border border-[var(--hig-border)] bg-[var(--hig-pill-bg)] p-2.5 text-[10px] space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-[var(--hig-ink)] truncate">
+                                {run.label} · {run.createdAt}
+                              </span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {run.camera && onFocusPhysicsRun && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onFocusPhysicsRun(run)}
+                                    className="rounded-full bg-[var(--hig-accent)]/15 px-2 py-0.5 text-[9.5px] font-semibold text-[var(--hig-accent)] cursor-pointer"
+                                  >
+                                    {isEn ? "View on map" : "Ver en mapa"}
+                                  </button>
+                                )}
+                                {onTogglePhysicsRunVisible && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onTogglePhysicsRunVisible(run.jobId)}
+                                    className="inline-flex items-center gap-1 rounded-full bg-black/[0.06] dark:bg-white/[0.08] px-2 py-0.5 text-[9.5px] font-medium text-[var(--hig-ink)] cursor-pointer"
+                                  >
+                                    {run.visible ? <Eye className="h-2.5 w-2.5" /> : <EyeOff className="h-2.5 w-2.5" />}
+                                    <span>{run.visible ? (isEn ? "Hide" : "Ocultar") : isEn ? "Show" : "Mostrar"}</span>
+                                  </button>
+                                )}
+                                {onRemovePhysicsRun && (
+                                  <button
+                                    type="button"
+                                    aria-label={isEn ? "Remove run" : "Eliminar corrida"}
+                                    onClick={() => onRemovePhysicsRun(run.jobId)}
+                                    className="rounded-full px-1.5 py-0.5 text-[var(--hig-ink-3)] hover:text-[var(--hig-red)] cursor-pointer"
+                                  >
+                                    ✕
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="font-mono-num text-[var(--hig-ink-2)]">
+                              {run.processId === "arroyo_flood_sfincs" && (
+                                <p>
+                                  {isEn ? "Exposed (>0.3m):" : "Expuestos (>0.3m):"}{" "}
+                                  <strong className="text-[var(--hig-red)]">
+                                    {fmtNumber(Number(run.result.summary.buildings_exposed_gt_03m || 0), language)}
+                                  </strong>{" "}
+                                  · P95: {String(run.result.summary.p95_depth_m ?? run.result.summary.max_depth_m)} m ·{" "}
+                                  {isEn ? "Max" : "Máx"}: {String(run.result.summary.max_depth_m)} m
+                                </p>
+                              )}
+                              {run.processId === "network_isochrone_r5py" && (
+                                <p>
+                                  {isEn ? "15m area:" : "Área 15m:"}{" "}
+                                  <strong className="text-[var(--hig-accent)]">
+                                    {String(run.result.summary.area_15m_ha)} ha
+                                  </strong>{" "}
+                                  · {isEn ? "Score:" : "Score:"} {String(run.result.summary.network_15m_score)} pts (Δ{" "}
+                                  {String(run.result.summary.score_delta_network_vs_euclid)})
+                                </p>
+                              )}
+                              {run.processId === "water_network_wntr" && (
+                                <p>
+                                  {isEn ? "Pressure:" : "Presión:"}{" "}
+                                  <strong className="text-[var(--hig-cyan)]">
+                                    {String(run.result.summary.baseline_mean_pressure_m)} →{" "}
+                                    {String(run.result.summary.scenario_mean_pressure_m)} m
+                                  </strong>{" "}
+                                  · {isEn ? "Sectors ≥15m:" : "Sectores ≥15m:"}{" "}
+                                  {String(run.result.summary.nodes_restored_above_15m)}
+                                </p>
+                              )}
+                              {run.result.artifact_urls?.flood_depth_cog && (
+                                <a
+                                  href={run.result.artifact_urls.flood_depth_cog}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="mt-1 inline-flex items-center gap-1 text-[var(--hig-accent)] hover:underline"
+                                >
+                                  <span>COG GeoTIFF</span>
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </a>
+                              )}
+                            </div>
                           </div>
-                        )}
+                        ))}
                       </div>
                     )}
                   </div>
@@ -1914,7 +2110,7 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     type="button"
                     onClick={() => {
                       if (onFlyToAgebHighlight && act.ageb_cvegeo) {
-                        onFlyToAgebHighlight(act.ageb_cvegeo, act.camera);
+                        onFlyToAgebHighlight(act.ageb_cvegeo, act.camera, act);
                       } else {
                         onFlyTo(act.camera);
                       }

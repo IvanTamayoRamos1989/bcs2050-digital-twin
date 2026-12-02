@@ -4,8 +4,8 @@
   color-scheme: light;
   --hig-bg: #f5f5f7;
   --hig-ink: #1d1d1f;
-  --hig-ink-2: rgba(29, 29, 31, 0.72);
-  --hig-ink-3: rgba(29, 29, 31, 0.48);
+  --hig-ink-2: rgba(29, 29, 31, 0.78);
+  --hig-ink-3: rgba(29, 29, 31, 0.68);
   --hig-divider: rgba(60, 60, 67, 0.12);
   --hig-border: rgba(60, 60, 67, 0.16);
   --hig-specular: rgba(255, 255, 255, 0.96);
@@ -34,8 +34,8 @@ html[data-theme="dark"] {
   color-scheme: dark;
   --hig-bg: #0a0a0d;
   --hig-ink: #f5f5f7;
-  --hig-ink-2: rgba(235, 235, 245, 0.72);
-  --hig-ink-3: rgba(235, 235, 245, 0.46);
+  --hig-ink-2: rgba(235, 235, 245, 0.80);
+  --hig-ink-3: rgba(235, 235, 245, 0.70);
   --hig-divider: rgba(255, 255, 255, 0.08);
   --hig-border: rgba(255, 255, 255, 0.12);
   --hig-specular: rgba(255, 255, 255, 0.14);
@@ -60,9 +60,21 @@ html[data-theme="dark"] {
   --hig-tooltip-bg: rgba(24, 24, 28, 0.95);
 }
 
+/* X-22 Safe Dynamic Text A+ Reflow without overlapping bottom bar or tooltips */
 html.hig-text-large .hig-glass-sidebar,
 html.hig-text-large .hig-glass-popover {
-  zoom: 1.07;
+  font-size: 1.07rem;
+  max-height: calc(100vh - 176px) !important;
+}
+
+html.hig-text-large .hig-glass-toolbar {
+  font-size: 0.96rem;
+}
+
+/* X-39 Accessible WCAG 2.1 AA Keyboard Focus Ring */
+:where(button, a, input, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--hig-accent);
+  outline-offset: 2px;
 }
 
 body {
@@ -273,7 +285,7 @@ body {
 
 @media (min-width: 640px) {
   .telemetry-open .maplibregl-ctrl-bottom-right {
-    right: 418px !important;
+    right: 412px !important;
   }
 }
 
@@ -338,10 +350,13 @@ html[data-theme="dark"] .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
   backdrop-filter: blur(18px);
   border: 1px solid var(--hig-divider) !important;
   border-radius: 9999px !important;
-  padding: 2px 28px 2px 10px !important;
   font-size: 9.5px !important;
   max-width: none !important;
   white-space: nowrap !important;
+}
+
+.maplibregl-ctrl-attrib.maplibregl-compact-show {
+  padding: 2px 28px 2px 10px !important;
 }
 
 .maplibregl-ctrl-attrib a {

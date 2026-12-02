@@ -578,6 +578,27 @@ export interface ActivePhysicsOverlay {
   result: OgcPhysicsJobResult;
 }
 
+export interface PhysicsRunEntry extends ActivePhysicsOverlay {
+  label: string;
+  visible: boolean;
+  createdAt: string;
+  origin?: [number, number] | null;
+  camera?: CameraPreset;
+}
+
+export interface ActionHighlightTarget {
+  id: string;
+  agebCvegeo: string;
+  title: string;
+  municipality: string;
+  population2025: number;
+  buildings3dCount: number;
+  camera: CameraPreset;
+  nearestHealth?: { name: string; lon: number; lat: number; distance_m: number } | null;
+  nearestTransit?: { name: string; lon: number; lat: number; distance_m: number } | null;
+  expiresAt: number;
+}
+
 export interface PriorityActionCard {
   id: string;
   challenge: string;
@@ -587,6 +608,10 @@ export interface PriorityActionCard {
   metric_badge: string;
   municipality: string;
   ageb_cvegeo: string;
+  population_2025?: number;
+  buildings_3d_count?: number;
+  nearest_health?: { name: string; lon: number; lat: number; distance_m: number } | null;
+  nearest_transit?: { name: string; lon: number; lat: number; distance_m: number } | null;
   camera: CameraPreset;
 }
 
@@ -656,11 +681,22 @@ export interface ScenarioOptimizeResponse {
   pareto_options: ParetoScenarioOption[];
 }
 
+export interface CitedLocation {
+  id: string;
+  label: string;
+  municipality: string;
+  detail?: string;
+  lon: number;
+  lat: number;
+  zoom?: number;
+}
+
 export interface ChatMapAction {
   intent: string;
   title: string;
   subtitle?: string;
   matched_count: number;
+  total_matched_count?: number;
   layers_to_enable?: (keyof LayerVisibility)[];
   layers_to_disable?: (keyof LayerVisibility)[];
   active_metric?: AgebMetricKey | null;
@@ -675,6 +711,7 @@ export interface ChatMapAction {
   highlight_geojson?: GeoJSON.FeatureCollection | null;
   clear_highlight?: boolean;
   clear_previous_layers?: boolean;
+  cited_locations?: CitedLocation[];
   scenario_action?: {
     open_scenarios_tab?: boolean;
     scope_id?: string;
@@ -699,11 +736,14 @@ export interface ChatResponse {
   answer_markdown: string;
   fly_to: CameraPreset | null;
   map_action?: ChatMapAction | null;
+  cited_locations?: CitedLocation[];
   lineage: string[];
 }
 
 export interface AerialTourWaypoint {
   title: string;
+  summary?: string;
+  key_datum?: string;
   lon: number;
   lat: number;
   zoom: number;
@@ -802,6 +842,9 @@ export interface LiveTelemetrySummary {
   };
   marine: {
     count: number;
+    total_detected?: number;
+    capped?: boolean;
+    cap_limit?: number;
     connected: boolean;
     source?: string;
     notice?: string;

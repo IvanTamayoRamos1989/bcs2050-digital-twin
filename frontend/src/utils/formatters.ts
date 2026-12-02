@@ -12,7 +12,7 @@ export function humanizeCityName(name: string | null | undefined): string {
 
 export function fmtNumber(
   value: number | string | null | undefined,
-  language: "es" | "en" = "en",
+  language: "es" | "en" = "es",
   maxFrac = 0,
 ): string {
   if (value === null || value === undefined || value === "") return "—";
@@ -23,6 +23,64 @@ export function fmtNumber(
     minimumFractionDigits: maxFrac > 0 && !Number.isInteger(num) ? Math.min(1, maxFrac) : 0,
     maximumFractionDigits: maxFrac,
   }).format(num);
+}
+
+/** Format altitude metric-first with optional aviation feet in parentheses (X-24). */
+export function fmtAltitudeMetric(
+  meters: number | null | undefined,
+  feet?: number | null,
+  language: "es" | "en" = "es",
+): string {
+  if (meters === null || meters === undefined || !Number.isFinite(meters)) return "—";
+  const m = Math.round(meters);
+  const ft = feet != null && Number.isFinite(feet) ? Math.round(feet) : Math.round(meters / 0.3048);
+  return `${fmtNumber(m, language)} m (${fmtNumber(ft, language)} ft)`;
+}
+
+const CODE_LABELS_ES: Record<string, string> = {
+  cyclone_basin: "Cuenca ciclónica",
+  flood_tr100: "Inundación Tr=100 años",
+  storm_surge: "Marea de tormenta (<6 m)",
+  heatwave: "Ola de calor extrema",
+  erosion_site: "Sitio de erosión costera",
+  flood_depth_cell: "Tirante de inundación 2D",
+  isochrone_band: "Isócrona peatonal/transporte",
+  isochrone_origin: "Origen de isócrona",
+  water_node: "Nodo hidráulico WNTR",
+  water_pipe: "Red de agua potable",
+  reachable_poi: "Equipamiento alcanzable",
+  pending_moderation: "Pendiente de moderación",
+  housing_land: "Vivienda y suelo urbano",
+  urban_form_15m: "Forma urbana 15-Min",
+  water_energy_climate: "Agua, energía y clima",
+};
+
+const CODE_LABELS_EN: Record<string, string> = {
+  cyclone_basin: "Cyclone basin",
+  flood_tr100: "100-yr flood zone",
+  storm_surge: "Storm surge (<6 m)",
+  heatwave: "Extreme heatwave",
+  erosion_site: "Coastal erosion site",
+  flood_depth_cell: "2D flood depth",
+  isochrone_band: "Walk/transit isochrone",
+  isochrone_origin: "Isochrone origin",
+  water_node: "WNTR hydraulic node",
+  water_pipe: "Potable water pipe",
+  reachable_poi: "Reachable facility",
+  pending_moderation: "Pending moderation",
+  housing_land: "Housing & land",
+  urban_form_15m: "15-Min urban form",
+  water_energy_climate: "Water, energy & climate",
+};
+
+/** Translate internal snake_case enum identifiers into clean UI labels (X-25). */
+export function humanizeCode(raw: unknown, language: "es" | "en" = "es"): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const lower = s.toLowerCase();
+  const dict = language === "en" ? CODE_LABELS_EN : CODE_LABELS_ES;
+  if (dict[lower]) return dict[lower];
+  return s.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export function fmtCurrencyMdp(value: number | null | undefined, language: "es" | "en" = "en"): string {

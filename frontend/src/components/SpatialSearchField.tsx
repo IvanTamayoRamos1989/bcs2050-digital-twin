@@ -198,7 +198,7 @@ export const SpatialSearchField: React.FC<Props> = ({
             ? `Search city, municipality or corridor (${triggerLabel})`
             : `Buscar ciudad, municipio o corredor (${triggerLabel})`
         }
-        className="ios-pill hig-lift flex items-center gap-1.5 max-sm:h-11 max-sm:w-11 max-sm:justify-center max-sm:p-0 sm:px-3 sm:py-1.5 text-[11.5px] font-medium text-[var(--hig-ink)] sm:max-w-[168px] xl:max-w-[210px] overflow-hidden cursor-pointer"
+        className="ios-pill hig-lift flex items-center gap-1.5 max-sm:h-11 max-sm:w-11 max-sm:justify-center max-sm:p-0 sm:px-2.5 sm:py-1.5 text-[11.5px] font-medium text-[var(--hig-ink)] sm:max-w-[140px] xl:max-w-[172px] 2xl:max-w-[210px] overflow-hidden cursor-pointer"
       >
         <Search className="h-3.5 w-3.5 text-[var(--hig-accent)] shrink-0" aria-hidden="true" />
         <span className="hidden sm:inline min-w-0 truncate">{triggerLabel}</span>

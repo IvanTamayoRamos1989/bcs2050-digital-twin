@@ -431,16 +431,21 @@ async def harvest_aisstream_batch(
                 if parsed:
                     vessels_map[parsed["mmsi"]] = parsed
                     received_new += 1
+        total_detected = len(vessels_map)
         capped = sort_and_cap_vessels(vessels_map)
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         bcs_cnt = sum(1 for v in capped if v.get("corridor_zone") == "bcs_waters")
+        cap_note = f" (cap {MAX_VESSELS} of {total_detected})" if total_detected > MAX_VESSELS else ""
         notice = (
-            f"AISStream WebSocket live ({len(capped)} vessels across Baja approach · {bcs_cnt} in BCS coastal AIS range)"
+            f"AISStream WebSocket live ({len(capped)} vessels{cap_note} across Baja approach · {bcs_cnt} in BCS coastal AIS range)"
             if capped
             else "AISStream connected (terrestrial coastal stations awaiting in-range AIS transponders)"
         )
         payload = {
             "count": len(capped),
+            "total_detected": total_detected,
+            "capped": total_detected > MAX_VESSELS,
+            "cap_limit": MAX_VESSELS,
             "connected": True,
             "vessels": capped,
             "source": "AISStream.io WebSocket",
@@ -454,13 +459,18 @@ async def harvest_aisstream_batch(
             "source": "AISStream.io WebSocket",
             "notice": notice,
             "count": len(capped),
+            "total_detected": total_detected,
         }
         return payload, meta
     except Exception as exc:  # noqa: BLE001
+        total_detected = len(vessels_map)
         capped = sort_and_cap_vessels(vessels_map)
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         payload = {
             "count": len(capped),
+            "total_detected": total_detected,
+            "capped": total_detected > MAX_VESSELS,
+            "cap_limit": MAX_VESSELS,
             "connected": False,
             "vessels": capped,
             "source": "AISStream.io WebSocket",
@@ -613,15 +623,20 @@ class RealtimeTrafficHub:
         with self._lock:
             if not get_aisstream_api_key() and not self._vessels_map:
                 return None
+            total_detected = len(self._vessels_map)
             capped = sort_and_cap_vessels(self._vessels_map)
             bcs_cnt = sum(1 for v in capped if v.get("corridor_zone") == "bcs_waters")
+            cap_note = f" / {total_detected} total (tope {MAX_VESSELS})" if total_detected > MAX_VESSELS else ""
             notice = (
-                f"{len(capped)} live vessels ({bcs_cnt} inside BCS waters · AISStream coastal network)"
+                f"{len(capped)}{cap_note} live vessels ({bcs_cnt} inside BCS waters · AISStream coastal network)"
                 if capped
                 else self._marine_notice
             )
             payload = {
                 "count": len(capped),
+                "total_detected": total_detected,
+                "capped": total_detected > MAX_VESSELS,
+                "cap_limit": MAX_VESSELS,
                 "connected": self._marine_connected,
                 "vessels": capped,
                 "source": "AISStream.io WebSocket",

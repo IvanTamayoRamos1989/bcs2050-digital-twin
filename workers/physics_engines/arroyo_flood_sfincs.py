@@ -205,6 +205,12 @@ def run_arroyo_flood_sfincs(inputs: dict[str, Any], out_dir: Path | None = None)
         h[-1, :] *= 0.85
         h_max = np.maximum(h_max, h)
 
+    # Clamp isolated single-pixel DEM sink outliers (X-40) before computing P95 & max metrics
+    max_depth_cap = 6.0
+    h_max = np.clip(h_max, 0.0, max_depth_cap)
+    wet_depths = h_max[h_max > 0.05]
+    p95_depth_obs = round(float(np.percentile(wet_depths, 95)), 2) if wet_depths.size > 0 else 0.0
+
     # Sample max flood depth at all real building coordinates
     col_idx = np.clip(((xs - x_min) / dx).astype(np.int32), 0, nx - 1)
     row_idx = np.clip(((y_max - ys) / dy).astype(np.int32), 0, ny - 1)
@@ -323,6 +329,7 @@ def run_arroyo_flood_sfincs(inputs: dict[str, Any], out_dir: Path | None = None)
             "buildings_extreme_gt_2m": exp_ext,
             "legacy_static_bathtub_lt6m": bathtub_count,
             "max_depth_m": max_depth_obs,
+            "p95_depth_m": p95_depth_obs,
             "mean_exposed_depth_m": mean_depth_exposed,
             "hazard_cells_exported": len(features),
         },

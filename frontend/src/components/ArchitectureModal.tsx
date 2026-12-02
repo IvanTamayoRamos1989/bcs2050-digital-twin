@@ -573,8 +573,12 @@ export const ArchitectureModal: React.FC<Props> = ({
                     className="flex items-center justify-between gap-2 rounded-xl bg-[#FF9F0A]/15 px-3 py-2.5 text-left text-[var(--hig-amber)] hover:bg-[#FF9F0A]/25 disabled:opacity-60 transition-colors cursor-pointer"
                   >
                     <div>
-                      <p className="font-semibold text-[11.5px] text-[var(--hig-ink)]">Cesium for Unreal</p>
-                      <p className="text-[10px] text-[var(--hig-amber)]">{isEn ? "UE5 Scene + Camera (RBAC)" : "Escena UE5 + Cámara (RBAC)"}</p>
+                      <p className="font-semibold text-[11.5px] text-[var(--hig-ink)]">Cesium for Unreal / Cesium ion</p>
+                      <p className="text-[10px] text-[var(--hig-amber)]">
+                        {isEn
+                          ? "UE5 Scene + Camera (RBAC) · Commercial Cesium ion license registration in governance queue"
+                          : "Escena UE5 + Cámara (RBAC) · Licencia comercial Cesium ion registrada en gobernanza institucional"}
+                      </p>
                     </div>
                     <Download className="h-3.5 w-3.5 shrink-0" />
                   </button>
