@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.parquet
+*.tif
+*.tiff
+*.gpkg
+*.zip
+.env
+*.json.key
+keys/
+data/

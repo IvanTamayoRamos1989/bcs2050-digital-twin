@@ -1,0 +1,18 @@
+﻿version: "0.1-provisional"
+autor: "BCS2050 · provisional PDU + criterio tecnico"
+reemplazable_por: "framework Foster + Partners"
+unidad: predio
+normalizacion: percentil_municipal
+umbral_recomendacion: 0.40
+completitud_minima: 0.70
+montecarlo: {corridas: 1000, dirichlet_concentracion: 50, multivalor: [min, max]}
+filtros:
+  F1_norma: {tabla: framework/compatibilidad_zona_tipo.csv}
+  F2_areas_protegidas: {capas: [anp_zonificacion_restrictiva, uga_proteccion], resultado: conservacion}
+  F3_ecosistemas: {capas: [manglares, humedales, ramsar], resultado: conservacion}
+  F4_consolidado: {regla: "remanente_est_m2 <= 0 and not baldio"}
+pesos:
+  vivienda:     {C1: 0.25, C2: 0.20, C3: 0.20, C4: 0.05, C5: 0.10, C6: 0.15, C7: 0.05}
+  comercio:     {C1: 0.20, C2: 0.10, C3: 0.25, C4: 0.20, C5: 0.10, C6: 0.10, C7: 0.05}
+  turismo:      {C1: 0.20, C2: 0.15, C3: 0.10, C4: 0.15, C5: 0.00, C6: 0.20, C7: 0.20}
+  equipamiento: {C1: 0.15, C2: 0.10, C3: 0.20, C4: 0.05, C5: 0.30, C6: 0.15, C7: 0.05}
