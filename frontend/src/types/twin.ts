@@ -590,6 +590,32 @@ export interface ChatMapLegendItem {
   color: string;
 }
 
+export interface ParetoScenarioOption {
+  objective: "balanced_sdi" | "max_water" | "low_capex";
+  title: string;
+  badge: string;
+  summary: string;
+  levers: Record<string, number>;
+  sdi_score_2050: number;
+  aquifer_balance_2050_hm3: number;
+  sibcs_reserve_2050_pct: number;
+  sprawl_2050_ha: number;
+  scenario_capex_25yr_mdp: number;
+  fiscal_utilization_pct: number;
+  overall_feasibility: "FEASIBLE" | "CONSTRAINED" | "INFEASIBLE";
+  feasible_score_pct: number;
+  sdi_per_1000_mdp: number;
+}
+
+export interface ScenarioOptimizeResponse {
+  scope_id: string;
+  scope_name: string;
+  selected_objective: "balanced_sdi" | "max_water" | "low_capex";
+  candidates_evaluated: number;
+  recommended_levers: Record<string, number>;
+  pareto_options: ParetoScenarioOption[];
+}
+
 export interface ChatMapAction {
   intent: string;
   title: string;
@@ -608,6 +634,14 @@ export interface ChatMapAction {
   legend?: ChatMapLegendItem[];
   highlight_geojson?: GeoJSON.FeatureCollection | null;
   clear_highlight?: boolean;
+  scenario_action?: {
+    open_scenarios_tab?: boolean;
+    scope_id?: string;
+    playbook_id?: string | null;
+    enforce_data_limits?: boolean;
+    optimize_objective?: "balanced_sdi" | "max_water" | "low_capex" | null;
+    custom_levers?: Record<string, number> | null;
+  } | null;
 }
 
 export interface ChatResponse {

@@ -45,6 +45,7 @@ from backend.participation import (
     list_citizen_pins,
     moderate_citizen_pin,
 )
+from backend.scenario_lab import build_scenario_brief_export, optimize_feasible_scenarios
 from backend.security import SecurityAndRateLimitMiddleware
 from backend.sensorthings import get_pilot_schemas_catalog, router as sensorthings_router
 from backend.simulation_bridge import (
@@ -108,6 +109,23 @@ class SimulateRequest(BaseModel):
     custom_levers: dict[str, Any] | None = None
     enforce_data_limits: bool = False
     playbook_id: str | None = None
+    language: str = Field(default="es", pattern="^(es|en)$")
+
+
+class OptimizeScenarioRequest(BaseModel):
+    scope_id: str = "03"
+    objective: str = Field(default="balanced_sdi", pattern="^(balanced_sdi|max_water|low_capex)$")
+    language: str = Field(default="es", pattern="^(es|en)$")
+
+
+class ExportBriefRequest(BaseModel):
+    scope_id: str = "03"
+    scenario_name: str = "COMPACT_SUSTAINABLE_2050"
+    target_year: int = Field(default=2050, ge=2025, le=2050)
+    custom_levers: dict[str, Any] | None = None
+    enforce_data_limits: bool = True
+    playbook_id: str | None = None
+    format: str = Field(default="markdown", pattern="^(markdown|json)$")
     language: str = Field(default="es", pattern="^(es|en)$")
 
 
@@ -342,6 +360,44 @@ def twin_best_practice_playbooks(
         return list_best_practice_playbooks(scope_id=scope_id, language=language)
     except KeyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/twin/scenarios/optimize")
+def twin_optimize_scenarios(req: OptimizeScenarioRequest) -> dict[str, Any]:
+    try:
+        return optimize_feasible_scenarios(
+            scope_id=req.scope_id,
+            objective=req.objective,
+            language=req.language,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/twin/scenarios/export-brief")
+def twin_export_scenario_brief(req: ExportBriefRequest) -> Response:
+    try:
+        sim = run_twin_simulation(
+            scope_id=req.scope_id,
+            scenario_name=req.scenario_name,
+            custom_levers=req.custom_levers,
+            target_year=req.target_year,
+            language=req.language,
+            enforce_data_limits=req.enforce_data_limits,
+            playbook_id=req.playbook_id,
+        )
+        payload, media_type, filename = build_scenario_brief_export(
+            sim,
+            fmt=req.format,
+            language=req.language,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=payload,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/api/twin/scenarios/compare/{scope_id}")

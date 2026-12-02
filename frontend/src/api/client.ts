@@ -20,6 +20,7 @@ import type {
   OverviewResponse,
   ParticipationResponse,
   RecommendationsResponse,
+  ScenarioOptimizeResponse,
   SensorThingsCollectionResponse,
   SimulationResponse,
   Tiles3DInfoResponse,
@@ -120,6 +121,41 @@ export const TwinAPI = {
       `/api/twin/scenarios/best-practices/${encodeURIComponent(scopeId)}?language=${language}`,
       { signal },
     ),
+  optimizeScenarios: (
+    payload: { scope_id: string; objective: "balanced_sdi" | "max_water" | "low_capex"; language?: "es" | "en" },
+    signal?: AbortSignal,
+  ) => apiFetch<ScenarioOptimizeResponse>("/api/twin/scenarios/optimize", { method: "POST", body: JSON.stringify(payload), signal }),
+  exportScenarioBrief: async (payload: {
+    scope_id: string;
+    scenario_name: string;
+    target_year: number;
+    custom_levers?: Record<string, number> | null;
+    enforce_data_limits?: boolean;
+    playbook_id?: string | null;
+    format: "markdown" | "json";
+    language?: "es" | "en";
+  }) => {
+    const res = await fetch(`${BASE}/api/twin/scenarios/export-brief`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const ext = payload.format === "json" ? "json" : "md";
+    const filename = `bcs2050_scenario_brief_${payload.scope_id}_${payload.target_year}.${ext}`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return filename;
+  },
   compareScenarios: (scopeId: string) =>
     apiFetch<Record<string, unknown>>(`/api/twin/scenarios/compare/${encodeURIComponent(scopeId)}`),
   computeGoalGap: (payload: {

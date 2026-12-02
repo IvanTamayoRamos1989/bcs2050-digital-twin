@@ -8,12 +8,13 @@ and municipal fiscal (SHCP-CEPEP / Ramo 33) datasets.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from backend.config import use_bigquery
 from backend.spatial_store import load_layer_geojson, load_summary
 from ontology_engine.analyzer import load_territory_ontology_profile
-from ontology_engine.scenario_simulator import CANONICAL_SCENARIOS, HORIZON_YEARS, ScenarioLevers
+from ontology_engine.scenario_simulator import CANONICAL_SCENARIOS, HORIZON_YEARS, ScenarioLevers, simulate_scenario
 
 try:
     from data_layer.top50_urban_plans_catalog import TOP_50_OFFICIAL_URBAN_PLANS
@@ -808,3 +809,289 @@ def list_best_practice_playbooks(scope_id: str = "03", language: str = "es") -> 
         "canonical_scenarios": list(CANONICAL_SCENARIOS.keys()),
         "playbooks": playbooks_out,
     }
+
+
+def optimize_feasible_scenarios(
+    scope_id: str = "03",
+    objective: str = "balanced_sdi",
+    language: str = "es",
+) -> dict[str, Any]:
+    """Search data-bounded lever space and return 3 Pareto-optimal BCS scenarios."""
+    lang = "en" if str(language).strip().lower().startswith("en") else "es"
+    obj_norm = objective if objective in {"balanced_sdi", "max_water", "low_capex"} else "balanced_sdi"
+    limits_pack = compute_scope_data_limits(scope_id, language=lang)
+    lever_bounds = limits_pack["lever_bounds"]
+    profile = load_territory_ontology_profile(scope_id, use_bigquery=use_bigquery())
+
+    def _dmax(key: str) -> float:
+        return float(lever_bounds[key]["data_max"])
+
+    def _dmin(key: str) -> float:
+        return float(lever_bounds[key]["data_min"])
+
+    def _dmid(key: str, frac: float = 0.65) -> float:
+        return _round_to_step(_dmin(key) + (_dmax(key) - _dmin(key)) * frac, float(lever_bounds[key]["step"]))
+
+    candidates_raw: list[dict[str, float]] = [dict(pb["levers"]) for pb in BEST_PRACTICE_PLAYBOOKS if pb["id"] != "BP_UNCONSTRAINED_STRESS_CONTROL"]
+    # Structured Pareto grid inside real BCS constraints: fiscal-disciplined, balanced, & water-maximal
+    for infill_f in (0.55, 0.85, 1.0):
+        for reuse_f in (0.60, 0.90, 1.0):
+            for desal_f in (0.25, 0.65, 1.0):
+                for boost_pct in (0.0, 15.0, 30.0):
+                    candidates_raw.append(
+                        {
+                            "water_efficiency_target_pct": _dmax("water_efficiency_target_pct") if reuse_f >= 0.9 else _dmid("water_efficiency_target_pct", 0.72),
+                            "ptar_reuse_target_pct": _dmid("ptar_reuse_target_pct", reuse_f),
+                            "desalination_added_lps": _dmid("desalination_added_lps", desal_f),
+                            "infill_share_pct": _dmid("infill_share_pct", infill_f),
+                            "target_infill_density_hab_ha": _dmid("target_infill_density_hab_ha", 0.75 if infill_f >= 0.85 else 0.50),
+                            "suds_coverage_pct": _dmax("suds_coverage_pct") if boost_pct >= 15.0 else _dmid("suds_coverage_pct", 0.75),
+                            "distributed_solar_share_pct": _dmax("distributed_solar_share_pct"),
+                            "tourism_demand_multiplier": 1.0,
+                            "climate_recharge_shock_pct": 0.0,
+                            "annual_capex_boost_pct": boost_pct,
+                        }
+                    )
+
+    evaluated: list[dict[str, Any]] = []
+    seen_keys: set[tuple[tuple[str, float], ...]] = set()
+    for raw_lv in candidates_raw:
+        bounded_lv, _, _ = clamp_levers_to_data_limits(raw_lv, lever_bounds)
+        sig = tuple(sorted((k, round(float(v), 2)) for k, v in bounded_lv.items()))
+        if sig in seen_keys:
+            continue
+        seen_keys.add(sig)
+
+        sim = simulate_scenario(
+            scope_id,
+            scenario_name="COMPACT_SUSTAINABLE_2050",
+            custom_levers=bounded_lv,
+            profile_override=profile,
+            use_bigquery=False,
+            persist_to_bq=False,
+        )
+        dc = evaluate_data_constraints(
+            limits_pack=limits_pack,
+            requested_levers=bounded_lv,
+            applied_levers=sim["levers"],
+            enforce_data_limits=True,
+            trajectory=sim["trajectory"],
+            target_year=2050,
+            playbook_id=None,
+            language=lang,
+        )
+        pt_2050 = sim["trajectory"][-1]
+        breaches = sum(1 for c in dc["subsystem_checks"] if c["status"] == "BREACH")
+        capex_mdp = float(dc["scenario_capex_25yr_mdp"])
+        sdi_50 = float(sim["sdi_score_2050"])
+        evaluated.append(
+            {
+                "levers": sim["levers"],
+                "sdi_score_2050": sdi_50,
+                "aquifer_balance_2050_hm3": float(pt_2050["aquifer_effective_balance_hm3_yr"]),
+                "sibcs_reserve_2050_pct": float(pt_2050["sibcs_reserve_margin_pct"]),
+                "sprawl_2050_ha": float(pt_2050["cumulative_new_sprawl_ha"]),
+                "scenario_capex_25yr_mdp": capex_mdp,
+                "fiscal_utilization_pct": float(dc["fiscal_utilization_pct"]),
+                "overall_feasibility": dc["overall_feasibility"],
+                "feasible_score_pct": float(dc["feasible_score_pct"]),
+                "breaches": breaches,
+                "sdi_per_1000_mdp": round(sdi_50 / max(0.5, capex_mdp / 1000.0), 2),
+            }
+        )
+
+    fiscal_ok = [e for e in evaluated if e["fiscal_utilization_pct"] <= 100.0] or evaluated
+    balanced_pick = max(
+        fiscal_ok,
+        key=lambda e: (-e["breaches"], e["feasible_score_pct"], e["sdi_score_2050"], e["aquifer_balance_2050_hm3"]),
+    )
+
+    water_pool = [e for e in fiscal_ok if e["sibcs_reserve_2050_pct"] >= 12.0] or fiscal_ok
+    water_pick = max(
+        water_pool,
+        key=lambda e: (e["aquifer_balance_2050_hm3"], -e["breaches"], e["sdi_score_2050"]),
+    )
+
+    low_capex_pool = [
+        e
+        for e in evaluated
+        if e["scenario_capex_25yr_mdp"] <= balanced_pick["scenario_capex_25yr_mdp"] + 1e-6
+        and e["fiscal_utilization_pct"] <= 85.0
+    ] or [e for e in evaluated if e["scenario_capex_25yr_mdp"] <= balanced_pick["scenario_capex_25yr_mdp"] + 1e-6] or evaluated
+    low_capex_pick = max(
+        low_capex_pool,
+        key=lambda e: (-e["breaches"], e["sdi_per_1000_mdp"], -e["scenario_capex_25yr_mdp"], e["sdi_score_2050"]),
+    )
+
+    pareto_specs = [
+        (
+            "balanced_sdi",
+            "Max Feasible SDI" if lang == "en" else "Máximo SDI Viable",
+            "Balanced" if lang == "en" else "Equilibrio",
+            "Maximizes 2050 SDI-100 inside CONAGUA, SIBCS, infill & 25-yr fiscal caps."
+            if lang == "en"
+            else "Maximiza el SDI-100 a 2050 dentro de los límites hídricos, SIBCS, infill y fiscales.",
+            balanced_pick,
+        ),
+        (
+            "max_water",
+            "Max Water Recovery" if lang == "en" else "Máxima Recarga Hídrica",
+            "Water-First" if lang == "en" else "Hídrico",
+            "Maximizes aquifer balance & PTAR reuse while safeguarding 12%+ SIBCS reserve."
+            if lang == "en"
+            else "Maximiza el balance acuífero y reúso PTAR sin comprometer ≥12% de reserva SIBCS.",
+            water_pick,
+        ),
+        (
+            "low_capex",
+            "Fiscal Disciplined" if lang == "en" else "Disciplina Fiscal",
+            "Low CAPEX" if lang == "en" else "Bajo CAPEX",
+            "Highest SDI-100 per 1,000 MDP invested within Ramo 33 municipal ceilings."
+            if lang == "en"
+            else "Mayor desempeño SDI-100 por cada 1,000 MDP invertidos bajo techo Ramo 33.",
+            low_capex_pick,
+        ),
+    ]
+
+    pareto_options: list[dict[str, Any]] = []
+    for obj_key, title, badge, summary, pick in pareto_specs:
+        pareto_options.append(
+            {
+                "objective": obj_key,
+                "title": title,
+                "badge": badge,
+                "summary": summary,
+                **{k: v for k, v in pick.items() if k != "breaches"},
+            }
+        )
+
+    selected = next((p for p in pareto_options if p["objective"] == obj_norm), pareto_options[0])
+    return {
+        "scope_id": limits_pack["scope_id"],
+        "scope_name": limits_pack["scope_name"],
+        "selected_objective": selected["objective"],
+        "candidates_evaluated": len(evaluated),
+        "recommended_levers": selected["levers"],
+        "pareto_options": pareto_options,
+    }
+
+
+def build_scenario_brief_export(
+    sim_result: dict[str, Any],
+    *,
+    fmt: str = "markdown",
+    pinned_result: dict[str, Any] | None = None,
+    language: str = "es",
+) -> tuple[bytes, str, str]:
+    """Serialize a data-bounded scenario simulation into an executive Markdown or JSON brief."""
+    lang = "en" if str(language).strip().lower().startswith("en") else "es"
+    scope_id = str(sim_result.get("scope_id") or "03")
+    target_year = int(sim_result.get("target_year") or 2050)
+    safe_scope = "".join(ch if ch.isalnum() or ch in {"-", "_"} else "_" for ch in scope_id)
+
+    if fmt == "json":
+        payload = json.dumps(
+            {
+                "standard": "BCS2050 Data-Bounded Scenario Brief (ISO 23247-8 / SHCP-CEPEP)",
+                "scenario": sim_result,
+                "pinned_comparison": pinned_result,
+            },
+            indent=2,
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return payload, "application/json; charset=utf-8", f"bcs2050_scenario_brief_{safe_scope}_{target_year}.json"
+
+    dc = sim_result.get("data_constraints") or {}
+    snap = sim_result.get("active_year_snapshot") or {}
+    meta = sim_result.get("scenario_meta") or {}
+    bounds = dc.get("lever_bounds") or {}
+    levers = sim_result.get("levers") or {}
+    checks = dc.get("subsystem_checks") or []
+    bau = dc.get("bau_delta_2050") or {}
+    pb = dc.get("active_playbook")
+    vvuq = sim_result.get("vvuq") or {}
+
+    md: list[str] = []
+    if lang == "en":
+        md.append(f"# BCS2050 Data-Bounded Scenario Executive Brief — {sim_result.get('scope_name', scope_id)} ({target_year})")
+        md.append("")
+        md.append(f"- **Scenario / Benchmark:** {meta.get('title', sim_result.get('scenario_name'))} (`{meta.get('tag', '')}`)")
+        md.append(f"- **Data Limits Enforcement:** {'ENABLED (bounded to BCS measured envelope)' if dc.get('enforce_data_limits') else 'DISABLED (unbounded stress test)'}")
+        md.append(f"- **Overall Feasibility:** `{dc.get('overall_feasibility', 'N/A')}` ({dc.get('feasible_score_pct', '-')}% composite score)")
+        md.append(f"- **2050 Key Outcomes:** SDI-100 = `{snap.get('sdi_score_100')}` | Aquifer = `{snap.get('aquifer_effective_balance_hm3_yr')} hm³/yr` | SIBCS Margin = `{snap.get('sibcs_reserve_margin_pct')}%` | Solar = `{snap.get('deployed_rooftop_solar_mw')} MW`")
+        if bau:
+            md.append(f"- **vs. BAU Baseline:** Δ SDI `{bau.get('sdi_delta', 0):+}` pts | Δ Aquifer `{bau.get('aquifer_delta_hm3', 0):+} hm³/yr` | Sprawl Saved `{bau.get('sprawl_avoided_ha', 0):+} ha`")
+        if pb:
+            md.append("")
+            md.append(f"## Global Best-Practice Doctrine ({pb.get('benchmark_cities')})")
+            md.append(f"{pb.get('bcs_transferable_rule')}")
+            for ref in pb.get("benchmark_plans") or []:
+                md.append(f"- **#{ref['global_rank']} {ref['city']}, {ref['country']}** — *{ref['plan_official_title']}* ({ref['adoption_year']})")
+        md.append("")
+        md.append("## Real-Data Carrying Capacity & Fiscal Checks")
+        md.append("| Subsystem | Status | Outcome | Real-Data Cap | Source |")
+        md.append("| --- | --- | --- | --- | --- |")
+        for c in checks:
+            md.append(f"| {c['label']} | {c['status']} | {c['metric_summary']} | {c['limit_summary']} | {c['source']} |")
+        md.append("")
+        md.append("## Applied Policy Levers vs. BCS Data Bounds")
+        md.append("| Lever | Applied Value | BCS Data Cap | Limiting Factor | Source |")
+        md.append("| --- | --- | --- | --- | --- |")
+        for k, val in levers.items():
+            b = bounds.get(k)
+            if b:
+                md.append(f"| {b['label']} | {val} {b['unit']} | {b['data_min']}–{b['data_max']} {b['unit']} | {b['limiting_factor']} | {b['data_source']} |")
+        md.append("")
+        md.append("## 2025–2050 Trajectory")
+        md.append("| Year | Population | SDI-100 | Aquifer (hm³/yr) | SIBCS Margin (%) | New Sprawl (ha) |")
+        md.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+        for pt in sim_result.get("trajectory") or []:
+            md.append(
+                f"| {pt['year']} | {pt['population']:,} | {pt['sdi_score_100']} | {pt['aquifer_effective_balance_hm3_yr']} | {pt['sibcs_reserve_margin_pct']}% | {pt['cumulative_new_sprawl_ha']} |"
+            )
+        if vvuq.get("legal_disclaimer"):
+            md.append("")
+            md.append(f"> {vvuq['legal_disclaimer']}")
+    else:
+        md.append(f"# Resumen Ejecutivo de Escenario Acotado por Datos BCS2050 — {sim_result.get('scope_name', scope_id)} ({target_year})")
+        md.append("")
+        md.append(f"- **Escenario / Referencia:** {meta.get('title', sim_result.get('scenario_name'))} (`{meta.get('tag', '')}`)")
+        md.append(f"- **Límites por Datos Reales:** {'ACTIVO (acotado al envolvente BCS)' if dc.get('enforce_data_limits') else 'DESACTIVADO (prueba de estrés libre)'}")
+        md.append(f"- **Viabilidad Integral:** `{dc.get('overall_feasibility', 'N/D')}` ({dc.get('feasible_score_pct', '-')}%)")
+        md.append(f"- **Resultados {target_year}:** SDI-100 = `{snap.get('sdi_score_100')}` | Acuífero = `{snap.get('aquifer_effective_balance_hm3_yr')} hm³/año` | Margen SIBCS = `{snap.get('sibcs_reserve_margin_pct')}%` | Solar = `{snap.get('deployed_rooftop_solar_mw')} MW`")
+        if bau:
+            md.append(f"- **vs. BAU Tendencial:** Δ SDI `{bau.get('sdi_delta', 0):+}` pts | Δ Agua `{bau.get('aquifer_delta_hm3', 0):+} hm³/año` | Suelo Ahorrado `{bau.get('sprawl_avoided_ha', 0):+} ha`")
+        if pb:
+            md.append("")
+            md.append(f"## Doctrina Global Adoptada ({pb.get('benchmark_cities')})")
+            md.append(f"{pb.get('bcs_transferable_rule')}")
+            for ref in pb.get("benchmark_plans") or []:
+                md.append(f"- **#{ref['global_rank']} {ref['city']}, {ref['country']}** — *{ref['plan_official_title']}* ({ref['adoption_year']})")
+        md.append("")
+        md.append("## Capacidad de Carga y Techo Fiscal (Datos Reales)")
+        md.append("| Subsistema | Estado | Resultado | Límite Real | Fuente |")
+        md.append("| --- | --- | --- | --- | --- |")
+        for c in checks:
+            md.append(f"| {c['label']} | {c['status']} | {c['metric_summary']} | {c['limit_summary']} | {c['source']} |")
+        md.append("")
+        md.append("## Palancas Aplicadas vs. Topes de Datos BCS")
+        md.append("| Palanca | Valor Aplicado | Tope BCS | Factor Limitante | Fuente |")
+        md.append("| --- | --- | --- | --- | --- |")
+        for k, val in levers.items():
+            b = bounds.get(k)
+            if b:
+                md.append(f"| {b['label']} | {val} {b['unit']} | {b['data_min']}–{b['data_max']} {b['unit']} | {b['limiting_factor']} | {b['data_source']} |")
+        md.append("")
+        md.append("## Trayectoria 2025–2050")
+        md.append("| Año | Población | SDI-100 | Acuífero (hm³/año) | Margen SIBCS (%) | Expansión (ha) |")
+        md.append("| --- | ---: | ---: | ---: | ---: | ---: |")
+        for pt in sim_result.get("trajectory") or []:
+            md.append(
+                f"| {pt['year']} | {pt['population']:,} | {pt['sdi_score_100']} | {pt['aquifer_effective_balance_hm3_yr']} | {pt['sibcs_reserve_margin_pct']}% | {pt['cumulative_new_sprawl_ha']} |"
+            )
+        if vvuq.get("legal_disclaimer"):
+            md.append("")
+            md.append(f"> {vvuq['legal_disclaimer']}")
+
+    payload = "\n".join(md).encode("utf-8")
+    return payload, "text/markdown; charset=utf-8", f"bcs2050_scenario_brief_{safe_scope}_{target_year}.md"

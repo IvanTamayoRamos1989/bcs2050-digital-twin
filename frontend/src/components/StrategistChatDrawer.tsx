@@ -45,6 +45,8 @@ const WELCOME_TEXT: Record<"es" | "en", string> = {
 
 const QUICK_PROMPTS: Record<"es" | "en", string[]> = {
   es: [
+    "Prueba el ciclo hídrico de Singapur en Los Cabos con datos reales",
+    "Optimiza el mejor escenario viable a 2050 para Loreto",
     "Muestra la malla hexagonal Uber H3 solar en La Paz",
     "Muéstrame las zonas con estrés hídrico",
     "¿Dónde están las áreas naturales protegidas?",
@@ -53,6 +55,8 @@ const QUICK_PROMPTS: Record<"es" | "en", string[]> = {
     "Muestra el tráfico aéreo y marítimo en vivo",
   ],
   en: [
+    "Test Singapore water loop in Los Cabos limited by real data",
+    "Optimize feasible 2050 scenario for Loreto",
     "Show the Uber H3 hexagonal grid of rooftop solar in La Paz",
     "Show me the water stressed areas",
     "Where is the land protected?",

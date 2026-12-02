@@ -445,3 +445,71 @@ def test_best_practice_playbooks_and_data_bounded_scenarios() -> None:
     assert udata["levers"]["desalination_added_lps"] == 600
     assert any(e["key"] == "desalination_added_lps" for e in udata["data_constraints"]["exceeded_levers"])
     assert udata["data_constraints"]["overall_feasibility"] == "INFEASIBLE"
+
+
+def test_pareto_optimizer_brief_export_and_chat_scenarios() -> None:
+    opt_cabos = client.post(
+        "/api/twin/scenarios/optimize",
+        json={"scope_id": "03008", "objective": "balanced_sdi", "language": "en"},
+    )
+    opt_loreto = client.post(
+        "/api/twin/scenarios/optimize",
+        json={"scope_id": "03009", "objective": "max_water", "language": "en"},
+    )
+    assert opt_cabos.status_code == 200 and opt_loreto.status_code == 200
+    oc = opt_cabos.json()
+    ol = opt_loreto.json()
+    assert len(oc["pareto_options"]) == 3
+    assert oc["candidates_evaluated"] >= 10
+    by_obj = {p["objective"]: p for p in oc["pareto_options"]}
+    assert {"balanced_sdi", "max_water", "low_capex"}.issubset(by_obj.keys())
+    assert by_obj["low_capex"]["scenario_capex_25yr_mdp"] <= by_obj["balanced_sdi"]["scenario_capex_25yr_mdp"] + 1e-6
+
+    # Verify all Loreto optimal levers stay strictly within Loreto's real-data bounds
+    loreto_bounds = client.get("/api/twin/scenarios/best-practices/03009?language=en").json()["lever_bounds"]
+    for k, v in ol["recommended_levers"].items():
+        if k in loreto_bounds:
+            assert loreto_bounds[k]["data_min"] - 1e-4 <= float(v) <= loreto_bounds[k]["data_max"] + 1e-4
+
+    # Verify Markdown & JSON Scenario Executive Brief export endpoints
+    md_resp = client.post(
+        "/api/twin/scenarios/export-brief",
+        json={
+            "scope_id": "03008",
+            "playbook_id": "BP_SINGAPORE_TUCSON_WATER_LOOP",
+            "enforce_data_limits": True,
+            "target_year": 2050,
+            "format": "markdown",
+            "language": "en",
+        },
+    )
+    assert md_resp.status_code == 200
+    assert "# BCS2050 Data-Bounded Scenario Executive Brief" in md_resp.text
+    assert "CONAGUA" in md_resp.text
+
+    json_resp = client.post(
+        "/api/twin/scenarios/export-brief",
+        json={"scope_id": "03008", "format": "json", "language": "en"},
+    )
+    assert json_resp.status_code == 200
+    assert json_resp.json()["scenario"]["scope_id"] == "03008"
+
+    # Verify Aino-style chat-to-scenario orchestration
+    chat_bp = client.post(
+        "/api/twin/chat",
+        json={"query": "Test the Singapore water loop scenario in Los Cabos limited by real data", "scope_id": "03", "language": "en"},
+    )
+    assert chat_bp.status_code == 200
+    sc_act = (chat_bp.json().get("map_action") or {}).get("scenario_action") or {}
+    assert sc_act.get("playbook_id") == "BP_SINGAPORE_TUCSON_WATER_LOOP"
+    assert sc_act.get("scope_id") == "03008"
+    assert sc_act.get("enforce_data_limits") is True
+
+    chat_opt = client.post(
+        "/api/twin/chat",
+        json={"query": "Optimize the best feasible 2050 scenario for Loreto", "scope_id": "03", "language": "en"},
+    )
+    assert chat_opt.status_code == 200
+    sc_opt = (chat_opt.json().get("map_action") or {}).get("scenario_action") or {}
+    assert sc_opt.get("scope_id") == "03009"
+    assert sc_opt.get("optimize_objective") in {"balanced_sdi", "max_water", "low_capex"}

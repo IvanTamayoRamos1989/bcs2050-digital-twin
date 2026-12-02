@@ -15,6 +15,8 @@ from shapely.geometry import mapping, shape
 
 from backend.h3_engine import get_h3_grid
 from backend.live_feeds import get_live_telemetry_summary
+from backend.scenario_lab import get_playbook_spec, optimize_feasible_scenarios
+from backend.simulation_bridge import run_twin_simulation
 from backend.spatial_store import load_layer_geojson
 
 MAX_HIGHLIGHT_BYTES = 320 * 1024
@@ -265,6 +267,123 @@ def resolve_spatial_map_action(
                     }
                     for c in top_cells
                 ],
+            },
+        }
+
+    # 0c. Best-Practice / Data-Bounded Scenario Testing & Pareto Optimization
+    q_ascii = q_low.replace("á", "a").replace("é", "e").replace("í", "i").replace("ó", "o").replace("ú", "u")
+    scenario_triggers = (
+        "singapore",
+        "tucson",
+        "water loop",
+        "ciclo hidrico",
+        "paris",
+        "barcelona",
+        "superblock",
+        "superzana",
+        "copenhagen",
+        "hermosillo",
+        "sponge",
+        "esponja",
+        "las vegas",
+        "cape town",
+        "tourism cap",
+        "turismo bajo capacidad",
+        "freiburg",
+        "abu dhabi",
+        "solar microgrid",
+        "microrred",
+        "stress test",
+        "sin limites",
+        "unbounded",
+        "optimize",
+        "optimiz",
+        "pareto",
+        "best feasible",
+        "mejor escenario",
+        "test scenario",
+        "probar escenario",
+    )
+    if any(p in q_ascii for p in scenario_triggers):
+        target_scope = muni_code or scope_id
+        cam = muni_cam or DEFAULT_STATE_CAM
+        is_opt = any(k in q_ascii for k in ("optimize", "optimiz", "pareto", "best feasible", "mejor escenario"))
+        if is_opt:
+            obj = (
+                "max_water"
+                if any(w in q_ascii for w in ("water", "agua", "aquifer", "acuif"))
+                else ("low_capex" if any(c in q_ascii for c in ("capex", "fiscal", "budget", "presupuesto", "cheap", "bajo")) else "balanced_sdi")
+            )
+            opt = optimize_feasible_scenarios(scope_id=target_scope, objective=obj, language="en" if is_en else "es")
+            best = next((p for p in opt["pareto_options"] if p["objective"] == opt["selected_objective"]), opt["pareto_options"][0])
+            return {
+                "intent": "scenario_optimize",
+                "title": f"{best['title']} · {opt['scope_name']}",
+                "subtitle": f"SDI {best['sdi_score_2050']} · Aquifer {best['aquifer_balance_2050_hm3']:+.1f} hm³ · CAPEX {best['scenario_capex_25yr_mdp']:,.0f} MDP",
+                "matched_count": opt["candidates_evaluated"],
+                "layers_to_enable": ["h3Grid", "aquifers"],
+                "fly_to": cam,
+                "scenario_action": {
+                    "open_scenarios_tab": True,
+                    "scope_id": target_scope,
+                    "enforce_data_limits": True,
+                    "optimize_objective": obj,
+                    "custom_levers": opt["recommended_levers"],
+                },
+                "analysis_context": {
+                    "scope": opt["scope_name"],
+                    "objective": obj,
+                    "candidates_evaluated": opt["candidates_evaluated"],
+                    "recommended": best,
+                    "pareto_options": opt["pareto_options"],
+                },
+            }
+
+        pb_id = "BP_SINGAPORE_TUCSON_WATER_LOOP"
+        if any(k in q_ascii for k in ("paris", "barcelona", "superblock", "superzana", "15-min", "15 min", "vienna")):
+            pb_id = "BP_PARIS_BARCELONA_15MIN_SUPERZANA"
+        elif any(k in q_ascii for k in ("copenhagen", "hermosillo", "sponge", "esponja", "cyclone", "ciclon")):
+            pb_id = "BP_COPENHAGEN_HERMOSILLO_SPONGE_ARROYO"
+        elif any(k in q_ascii for k in ("las vegas", "cape town", "tourism", "hotel", "turismo")):
+            pb_id = "BP_LAS_VEGAS_CAPE_TOWN_TOURISM_CAP"
+        elif any(k in q_ascii for k in ("freiburg", "abu dhabi", "solar", "microgrid", "microrred", "sibcs")):
+            pb_id = "BP_FREIBURG_ABU_DHABI_SOLAR_MICROGRID"
+        elif any(k in q_ascii for k in ("stress test", "sin limites", "unbounded")):
+            pb_id = "BP_UNCONSTRAINED_STRESS_CONTROL"
+
+        enforce = not any(k in q_ascii for k in ("stress test", "sin limites", "unbounded", "without limits"))
+        sim = run_twin_simulation(
+            scope_id=target_scope,
+            playbook_id=pb_id,
+            enforce_data_limits=enforce,
+            target_year=2050,
+            language="en" if is_en else "es",
+        )
+        pb_spec = get_playbook_spec(pb_id) or {}
+        dc = sim.get("data_constraints") or {}
+        snap = sim.get("active_year_snapshot") or {}
+        return {
+            "intent": "scenario_best_practice",
+            "title": f"{sim['scenario_meta']['title']} · {sim['scope_name']}",
+            "subtitle": f"SDI {snap.get('sdi_score_100')} · {dc.get('overall_feasibility')} ({dc.get('feasible_score_pct')}%)",
+            "matched_count": len(dc.get("subsystem_checks") or []),
+            "layers_to_enable": list(pb_spec.get("recommended_layers") or ["h3Grid"]),
+            "fly_to": cam,
+            "scenario_action": {
+                "open_scenarios_tab": True,
+                "scope_id": target_scope,
+                "playbook_id": pb_id,
+                "enforce_data_limits": enforce,
+            },
+            "analysis_context": {
+                "scope_name": sim["scope_name"],
+                "playbook": dc.get("active_playbook"),
+                "overall_feasibility": dc.get("overall_feasibility"),
+                "clamped_levers": dc.get("clamped_levers"),
+                "exceeded_levers": dc.get("exceeded_levers"),
+                "snapshot_2050": snap,
+                "subsystem_checks": dc.get("subsystem_checks"),
+                "bau_delta_2050": dc.get("bau_delta_2050"),
             },
         }
 

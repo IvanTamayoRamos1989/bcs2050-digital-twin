@@ -10,6 +10,7 @@ import {
   Download,
   Droplets,
   ExternalLink,
+  Layers,
   Loader2,
   MapPin,
   Navigation,
@@ -18,6 +19,7 @@ import {
   Route,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Waves,
 } from "lucide-react";
@@ -49,6 +51,7 @@ import type {
   OgcPhysicsProcessId,
   OverviewResponse,
   RecommendationsResponse,
+  ScenarioOptimizeResponse,
   SimulationResponse,
   TrackedTarget,
 } from "../types/twin";
@@ -99,6 +102,14 @@ interface Props {
   } | null;
   onPinScenario?: () => void;
   onClearPinnedScenario?: () => void;
+  paretoResult?: ScenarioOptimizeResponse | null;
+  optimizing?: boolean;
+  onRunOptimize?: (objective: "balanced_sdi" | "max_water" | "low_capex") => void;
+  onSelectParetoOption?: (objective: "balanced_sdi" | "max_water" | "low_capex") => void;
+  onSyncPlaybookLayers?: (layerKeys: string[]) => void;
+  onExportScenarioBrief?: (format: "markdown" | "json") => void;
+  scenarioImpactMap?: boolean;
+  onToggleScenarioImpactMap?: () => void;
   targetYear: number;
   onTargetYearChange: (yr: number) => void;
   customLevers: Record<string, number>;
@@ -181,6 +192,14 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
   pinnedScenario = null,
   onPinScenario,
   onClearPinnedScenario,
+  paretoResult = null,
+  optimizing = false,
+  onRunOptimize,
+  onSelectParetoOption,
+  onSyncPlaybookLayers,
+  onExportScenarioBrief,
+  scenarioImpactMap = true,
+  onToggleScenarioImpactMap,
   targetYear,
   onTargetYearChange,
   customLevers,
@@ -881,6 +900,75 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
               )}
             </div>
 
+            {/* Auto-Optimize Within BCS Data Limits (Multi-Objective Pareto Solver) */}
+            {onRunOptimize && (
+              <div className="hig-content-group rounded-2xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="flex items-center gap-1.5 font-semibold text-[var(--hig-accent)]">
+                    {optimizing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />}
+                    <span>{isEn ? "Auto-Optimize Inside Data Limits" : "Auto-Optimizar Bajo Datos Reales"}</span>
+                  </span>
+                  {paretoResult && (
+                    <span className="font-mono-num text-[9px] text-[var(--hig-ink-3)]">
+                      {paretoResult.candidates_evaluated} {isEn ? "runs" : "corridas"}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { obj: "balanced_sdi" as const, lEn: "Max SDI", lEs: "Máx SDI" },
+                    { obj: "max_water" as const, lEn: "Max Water", lEs: "Máx Agua" },
+                    { obj: "low_capex" as const, lEn: "Low CAPEX", lEs: "Bajo CAPEX" },
+                  ].map((item) => {
+                    const active = paretoResult?.selected_objective === item.obj && !activePlaybookId;
+                    return (
+                      <button
+                        key={item.obj}
+                        type="button"
+                        disabled={optimizing}
+                        onClick={() => onRunOptimize(item.obj)}
+                        className={`rounded-full px-2 py-1.5 min-h-[34px] max-sm:min-h-[44px] text-[10px] font-semibold transition-all cursor-pointer disabled:opacity-50 ${
+                          active
+                            ? "bg-[var(--hig-accent)] text-white shadow-sm"
+                            : "bg-[var(--hig-pill-bg)] text-[var(--hig-ink)] hover:bg-[var(--hig-pill-hover)]"
+                        }`}
+                      >
+                        {isEn ? item.lEn : item.lEs}
+                      </button>
+                    );
+                  })}
+                </div>
+                {paretoResult && (
+                  <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                    {paretoResult.pareto_options.map((opt) => {
+                      const active = paretoResult.selected_objective === opt.objective && !activePlaybookId;
+                      return (
+                        <button
+                          key={opt.objective}
+                          type="button"
+                          onClick={() => onSelectParetoOption?.(opt.objective)}
+                          className={`rounded-xl p-2 text-left transition-all cursor-pointer ${
+                            active
+                              ? "bg-[var(--hig-accent)]/16 ring-1 ring-[var(--hig-accent)]"
+                              : "bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)]"
+                          }`}
+                        >
+                          <p className="text-[9px] font-semibold text-[var(--hig-accent)] truncate">{opt.badge}</p>
+                          <p className="font-mono-num text-[11px] font-semibold text-[var(--hig-ink)]">SDI {opt.sdi_score_2050}</p>
+                          <p className="font-mono-num text-[9px] text-[var(--hig-ink-2)]">
+                            {opt.aquifer_balance_2050_hm3 >= 0 ? "+" : ""}{opt.aquifer_balance_2050_hm3} hm³
+                          </p>
+                          <p className="font-mono-num text-[8.5px] text-[var(--hig-ink-3)]">
+                            {fmtNumber(opt.scenario_capex_25yr_mdp, language, 0)} MDP
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Scenario Source Switcher: Global Best Practices vs Canonical BCS */}
             <div className="ios-segmented grid grid-cols-2 gap-1">
               <button
@@ -966,11 +1054,23 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
             {/* Active Best-Practice Evidence Card */}
             {dc?.active_playbook && (
               <div className="hig-content-group rounded-2xl p-3 space-y-1.5 border border-[var(--hig-accent)]/25">
-                <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[var(--hig-accent)]">
-                  <Award className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">
-                    {isEn ? "Adopted Statutory Benchmark" : "Referencia Normativa Global"} · {dc.active_playbook.benchmark_cities}
-                  </span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[var(--hig-accent)] min-w-0">
+                    <Award className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">
+                      {isEn ? "Adopted Statutory Benchmark" : "Referencia Normativa Global"} · {dc.active_playbook.benchmark_cities}
+                    </span>
+                  </div>
+                  {onSyncPlaybookLayers && dc.active_playbook.recommended_layers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onSyncPlaybookLayers(dc.active_playbook!.recommended_layers)}
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-accent)]/14 hover:bg-[var(--hig-accent)]/24 px-2 py-0.5 min-h-[26px] max-sm:min-h-[44px] text-[9.5px] font-semibold text-[var(--hig-accent)] shrink-0 cursor-pointer"
+                    >
+                      <Layers className="h-2.5 w-2.5" aria-hidden="true" />
+                      <span>{isEn ? "Sync Map Layers" : "Capas 3D"}</span>
+                    </button>
+                  )}
                 </div>
                 <p className="text-[10.5px] text-[var(--hig-ink)] leading-snug">
                   {dc.active_playbook.bcs_transferable_rule}
@@ -1050,25 +1150,52 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
 
             {simulation && (
               <>
-                <div className="hig-content-group flex items-center justify-between gap-2 rounded-2xl px-3 py-2">
-                  <span className="flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--hig-ink-2)] truncate">
-                    {simLoading && <Loader2 className="h-3 w-3 animate-spin text-[var(--hig-accent)] shrink-0" />}
-                    <span className="truncate">{simulation.scenario_meta.title}</span>
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                <div className="hig-content-group rounded-2xl px-3 py-2 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5 text-[10.5px] font-medium text-[var(--hig-ink-2)] truncate">
+                      {simLoading && <Loader2 className="h-3 w-3 animate-spin text-[var(--hig-accent)] shrink-0" />}
+                      <span className="truncate">{simulation.scenario_meta.title}</span>
+                    </span>
+                    <span className="rounded-full bg-[#FF9F0A]/15 px-2 py-0.5 font-mono-num text-[9px] font-semibold text-[var(--hig-amber)] shrink-0">
+                      {simLoading ? (isEn ? "UPDATING" : "ACTUALIZANDO") : isEn ? "MODELED" : "MODELADO"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {onPinScenario && (
                       <button
                         type="button"
                         onClick={onPinScenario}
-                        className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-2.5 py-1 text-[9.5px] font-semibold text-[var(--hig-accent)] cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-2.5 py-1 min-h-[28px] max-sm:min-h-[44px] text-[9.5px] font-semibold text-[var(--hig-accent)] cursor-pointer"
                       >
                         <Pin className="h-2.5 w-2.5" aria-hidden="true" />
                         <span>{isEn ? "Pin A" : "Fijar A"}</span>
                       </button>
                     )}
-                    <span className="rounded-full bg-[#FF9F0A]/15 px-2 py-0.5 font-mono-num text-[9px] font-semibold text-[var(--hig-amber)]">
-                      {simLoading ? (isEn ? "UPDATING" : "ACTUALIZANDO") : isEn ? "MODELED" : "MODELADO"}
-                    </span>
+                    {onToggleScenarioImpactMap && (
+                      <button
+                        type="button"
+                        onClick={onToggleScenarioImpactMap}
+                        aria-pressed={scenarioImpactMap}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 min-h-[28px] max-sm:min-h-[44px] text-[9.5px] font-semibold transition-all cursor-pointer ${
+                          scenarioImpactMap
+                            ? "bg-[#10B981]/18 text-[var(--hig-green)] ring-1 ring-[#10B981]/35"
+                            : "bg-[var(--hig-pill-bg)] text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)]"
+                        }`}
+                      >
+                        <Layers className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>{isEn ? "3D Impact Map" : "Mapa Impacto 3D"}</span>
+                      </button>
+                    )}
+                    {onExportScenarioBrief && (
+                      <button
+                        type="button"
+                        onClick={() => onExportScenarioBrief("markdown")}
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-2.5 py-1 min-h-[28px] max-sm:min-h-[44px] text-[9.5px] font-semibold text-[var(--hig-ink)] cursor-pointer"
+                      >
+                        <Download className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>{isEn ? "Export Brief" : "Exportar .md"}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 

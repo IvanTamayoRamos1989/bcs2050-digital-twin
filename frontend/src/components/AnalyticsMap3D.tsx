@@ -50,6 +50,7 @@ interface Props {
   agebs3dMode: boolean;
   phase: AretianPhase;
   simulation: SimulationResponse | null;
+  scenarioImpactMap?: boolean;
   corridorArcs: CorridorArc[];
   liveTelemetry: LiveTelemetrySummary | null;
   sensorThings?: SensorThingRecord[];
@@ -134,6 +135,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   agebs3dMode,
   phase,
   simulation,
+  scenarioImpactMap = true,
   corridorArcs,
   liveTelemetry,
   sensorThings = [],
@@ -1191,12 +1193,23 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           getHexagon: (d) => d.h3_index,
           getFillColor: (d) => {
             const agebDelta = d.dominant_ageb ? deltas[d.dominant_ageb] : undefined;
+            const alpha = buildingsVisible ? 55 : extrudeH3 ? 148 : 88;
+            if (phase === "scenarios" && scenarioImpactMap) {
+              const feasibility = simulation?.data_constraints?.overall_feasibility;
+              if ((simulation?.carrying_capacity_breach_year || feasibility === "INFEASIBLE") && Number(d.surge_exposed_pct || 0) >= 15) {
+                return [239, 68, 68, Math.max(alpha, 165)];
+              }
+              if (agebDelta) {
+                if (agebDelta.height_multiplier <= 1.001) return [139, 92, 246, alpha];
+                if (agebDelta.height_multiplier >= 1.25) return [16, 185, 129, Math.max(alpha, 155)];
+              }
+              return [14, 165, 233, alpha];
+            }
             const rawVal =
               activeMetric === "solar_mw" && agebDelta?.projected_solar_mw
                 ? Number(d.solar_mw || 0) + agebDelta.projected_solar_mw * 0.45
                 : Number(d[activeMetric] ?? 0);
             const scaledVal = rawVal / cumulativeScale;
-            const alpha = buildingsVisible ? 55 : extrudeH3 ? 148 : 88;
             return interpolateMetricColor(scaledVal, metricMeta, alpha, colorblindSafe);
           },
           getLineColor: (d) =>
@@ -1223,7 +1236,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           autoHighlight: true,
           highlightColor: [88, 86, 214, 150],
           updateTriggers: {
-            getFillColor: [activeMetric, buildingsVisible, extrudeH3, colorblindSafe, resolvedH3Res, phase, simulation],
+            getFillColor: [activeMetric, buildingsVisible, extrudeH3, colorblindSafe, resolvedH3Res, phase, simulation, scenarioImpactMap],
             getElevation: [activeMetric, extrusionScale, extrudeH3, resolvedH3Res, phase, simulation],
             getLineColor: [selectedH3Index, theme],
             getLineWidth: [selectedH3Index],
@@ -2503,6 +2516,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     selectedAgebId,
     selectedH3Index,
     simulation,
+    scenarioImpactMap,
     terrain3dEnabled,
     terrainExaggeration,
     theme,
@@ -2755,6 +2769,29 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                     <span>{isEn ? "Flood & Surge Risk" : "Atlas de Riesgos"}</span>
                   </span>
                   <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">641</span>
+                </div>
+              )}
+              {phase === "scenarios" && scenarioImpactMap && (
+                <div className="mt-1.5 border-t border-[var(--hig-divider)] pt-1.5 space-y-1">
+                  <p className="text-[9.5px] font-semibold uppercase tracking-wide text-[var(--hig-ink-3)]">
+                    {isEn ? "2050 Scenario Impact" : "Impacto Escenario 2050"}
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#10B981]" />
+                    <span>{isEn ? "Compact Infill & Relief" : "Redensificación + Alivio"}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#0EA5E9]" />
+                    <span>{isEn ? "Balanced Transition" : "Transición Equilibrada"}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#8B5CF6]" />
+                    <span>{isEn ? "ANP Statutory Lock" : "Reserva ANP Intocable"}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#EF4444]" />
+                    <span>{isEn ? "Surge / Breach Stress" : "Estrés Costero / Ruptura"}</span>
+                  </div>
                 </div>
               )}
             </div>

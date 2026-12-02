@@ -42,6 +42,7 @@ import type {
   ParticipationCategoryMeta,
   PmduConsultationPeriod,
   RecommendationsResponse,
+  ScenarioOptimizeResponse,
   SensorThingRecord,
   SimulationResponse,
   TrackedTarget,
@@ -164,6 +165,9 @@ export const App: React.FC = () => {
   const [customLevers, setCustomLevers] = useState<Record<string, number>>({});
   const [simulation, setSimulation] = useState<SimulationResponse | null>(null);
   const [simLoading, setSimLoading] = useState<boolean>(false);
+  const [paretoResult, setParetoResult] = useState<ScenarioOptimizeResponse | null>(null);
+  const [optimizing, setOptimizing] = useState<boolean>(false);
+  const [scenarioImpactMap, setScenarioImpactMap] = useState<boolean>(true);
 
   // Phase 4: Recommendations
   const [recommendations, setRecommendations] = useState<RecommendationsResponse | null>(null);
@@ -356,6 +360,7 @@ export const App: React.FC = () => {
 
   // Fetch Best-Practice Playbooks & scope data bounds when scope or language changes
   useEffect(() => {
+    setParetoResult(null);
     const ctrl = new AbortController();
     TwinAPI.getBestPracticePlaybooks(scopeId, language, ctrl.signal)
       .then((res) => {
@@ -520,6 +525,95 @@ export const App: React.FC = () => {
     );
   }, [language, scopeId, showToast, simulation, targetYear]);
 
+  const handleRunOptimize = useCallback(
+    async (
+      objective: "balanced_sdi" | "max_water" | "low_capex",
+      overrideScopeId?: string,
+    ) => {
+      const targetScope = overrideScopeId || scopeId;
+      setOptimizing(true);
+      try {
+        const res = await TwinAPI.optimizeScenarios({
+          scope_id: targetScope,
+          objective,
+          language,
+        });
+        setParetoResult(res);
+        setActivePlaybookId(null);
+        setScenarioName("COMPACT_SUSTAINABLE_2050");
+        setEnforceDataLimits(true);
+        setCustomLevers(res.recommended_levers);
+        const picked =
+          res.pareto_options.find((p) => p.objective === res.selected_objective) || res.pareto_options[0];
+        if (picked) {
+          showToast(
+            `${picked.title} · SDI ${picked.sdi_score_2050} · ${picked.scenario_capex_25yr_mdp.toLocaleString()} MDP`,
+          );
+        }
+      } catch (err) {
+        console.warn("Scenario optimize error:", err);
+        showToast(language === "en" ? "Optimization failed" : "Error al optimizar escenario");
+      } finally {
+        setOptimizing(false);
+      }
+    },
+    [language, scopeId, showToast],
+  );
+
+  const handleSelectParetoOption = useCallback(
+    (objective: "balanced_sdi" | "max_water" | "low_capex") => {
+      const opt = paretoResult?.pareto_options.find((p) => p.objective === objective);
+      if (!opt) return;
+      setParetoResult((prev) => (prev ? { ...prev, selected_objective: objective } : prev));
+      setActivePlaybookId(null);
+      setScenarioName("COMPACT_SUSTAINABLE_2050");
+      setEnforceDataLimits(true);
+      setCustomLevers(opt.levers);
+      showToast(`${opt.title} · SDI ${opt.sdi_score_2050}`);
+    },
+    [paretoResult, showToast],
+  );
+
+  const handleSyncPlaybookLayers = useCallback(
+    (layerKeys: string[]) => {
+      setLayers((prev) => {
+        const next = { ...prev };
+        for (const k of layerKeys) {
+          if (k in next) next[k as keyof LayerVisibility] = true;
+        }
+        return next;
+      });
+      showToast(
+        language === "en"
+          ? `3D map synced (${layerKeys.length} benchmark layers)`
+          : `Mapa 3D sincronizado (${layerKeys.length} capas)`,
+      );
+    },
+    [language, showToast],
+  );
+
+  const handleExportScenarioBrief = useCallback(
+    async (format: "markdown" | "json") => {
+      try {
+        const filename = await TwinAPI.exportScenarioBrief({
+          scope_id: scopeId,
+          scenario_name: scenarioName,
+          target_year: targetYear,
+          custom_levers: Object.keys(customLevers).length > 0 ? customLevers : null,
+          enforce_data_limits: enforceDataLimits,
+          playbook_id: activePlaybookId,
+          format,
+          language,
+        });
+        showToast(language === "en" ? `Exported ${filename}` : `Exportado ${filename}`);
+      } catch (err) {
+        console.warn("Export scenario brief failed:", err);
+        showToast(language === "en" ? "Export failed" : "Error al exportar resumen");
+      }
+    },
+    [activePlaybookId, customLevers, enforceDataLimits, language, scenarioName, scopeId, showToast, targetYear],
+  );
+
   const handleApplyOptimalLevers = useCallback(
     (levers: Record<string, number>) => {
       setActivePlaybookId(null);
@@ -562,6 +656,32 @@ export const App: React.FC = () => {
       if (typeof action.terrain_exaggeration === "number") setTerrainExaggeration(action.terrain_exaggeration);
       if (action.basemap_mode) setBasemapMode(action.basemap_mode);
 
+      if (action.scenario_action?.open_scenarios_tab) {
+        const scAct = action.scenario_action;
+        if (scAct.scope_id && scAct.scope_id !== scopeId) {
+          setScopeId(scAct.scope_id);
+          setActiveCitySlug("");
+        }
+        setViewMode("technical");
+        setPhase("scenarios");
+        setRightCollapsed(false);
+        if (typeof window !== "undefined" && window.innerWidth < 768) {
+          setLeftCollapsed(true);
+        }
+        if (typeof scAct.enforce_data_limits === "boolean") {
+          setEnforceDataLimits(scAct.enforce_data_limits);
+        }
+        if (scAct.optimize_objective) {
+          void handleRunOptimize(scAct.optimize_objective, scAct.scope_id || scopeId);
+        } else if (scAct.playbook_id) {
+          setActivePlaybookId(scAct.playbook_id);
+          setCustomLevers({});
+        } else if (scAct.custom_levers) {
+          setActivePlaybookId(null);
+          setCustomLevers(scAct.custom_levers);
+        }
+      }
+
       if ((action.highlight_geojson?.features && action.highlight_geojson.features.length > 0) || (action.legend && action.legend.length > 0)) {
         setAiMapHighlight(action);
       } else {
@@ -572,7 +692,7 @@ export const App: React.FC = () => {
         setCameraTarget({ ...action.fly_to });
       }
     },
-    [language, showToast],
+    [handleRunOptimize, language, scopeId, showToast],
   );
 
   const handleStartTour = useCallback(
@@ -741,6 +861,7 @@ export const App: React.FC = () => {
               agebs3dMode={agebs3dMode}
               phase={phase}
               simulation={simulation}
+              scenarioImpactMap={scenarioImpactMap}
               corridorArcs={overview?.corridor_arcs || []}
               liveTelemetry={liveTelemetry}
               sensorThings={sensorThings}
@@ -1030,6 +1151,14 @@ export const App: React.FC = () => {
             pinnedScenario={pinnedScenario}
             onPinScenario={handlePinScenario}
             onClearPinnedScenario={() => setPinnedScenario(null)}
+            paretoResult={paretoResult}
+            optimizing={optimizing}
+            onRunOptimize={handleRunOptimize}
+            onSelectParetoOption={handleSelectParetoOption}
+            onSyncPlaybookLayers={handleSyncPlaybookLayers}
+            onExportScenarioBrief={handleExportScenarioBrief}
+            scenarioImpactMap={scenarioImpactMap}
+            onToggleScenarioImpactMap={() => setScenarioImpactMap((v) => !v)}
             targetYear={targetYear}
             onTargetYearChange={setTargetYear}
             customLevers={customLevers}
