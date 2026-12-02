@@ -13,7 +13,8 @@ from typing import Any
 
 from backend.config import get_chat_model, get_gemini_location, use_bigquery, use_vertex_strategist
 from backend.metadata_catalog import CANONICAL_KPI_RECONCILIATION
-from backend.spatial_chat_engine import resolve_spatial_map_action
+from backend.params_bcs2050 import PARAMS_BCS2050, get_params_catalog
+from backend.spatial_chat_engine import detect_query_language, resolve_spatial_map_action
 from backend.simulation_bridge import (
     answer_strategist_chat,
     compute_goal_gap,
@@ -484,19 +485,18 @@ def _format_citations(
     return citations
 
 
-def answer_strategist_chat_grounded(
+def _prepare_strategist_state(
     *,
     query: str,
-    scope_id: str = "03",
-    scenario_name: str = "COMPACT_SUSTAINABLE_2050",
-    language: str = "es",
+    scope_id: str,
+    scenario_name: str,
+    language: str,
 ) -> dict[str, Any]:
-    """Grounded executive AI Strategist with Vertex AI Gemini + BigQuery RAG + deterministic fallback."""
-    lang = "en" if str(language).strip().lower().startswith("en") else "es"
-
-    # Precompute independent telemetry, BigQuery RAG, and IMPLAN Los Cabos calls concurrently.
+    """Compute language-detected grounded context, spatial overlay, and deterministic fallback baseline."""
+    lang = detect_query_language(query, fallback=language)
     muni_filter = _scope_to_municipality(scope_id)
     summary = load_summary()
+
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_sim = pool.submit(
             run_twin_simulation,
@@ -538,6 +538,7 @@ def answer_strategist_chat_grounded(
         "ontology_engine.decision_lenses",
         "spatial_store.sqlite_rtree",
         "metadata_catalog.kpi_reconciliation",
+        "params_bcs2050",
     ]
     if map_action:
         tools_used.append("spatial_engine.aino_prompt_to_map")
@@ -550,6 +551,8 @@ def answer_strategist_chat_grounded(
     lineage = list(baseline.get("lineage") or [])
     if map_action:
         lineage.append(f"Spatial Filter: {map_action['title']} ({map_action['matched_count']} features)")
+    else:
+        lineage.append("Sin capa para esta consulta" if lang == "es" else "No map layer for this query")
     if rag_chunks:
         lineage.append(
             f"BigQuery Vector RAG ({len(rag_chunks)} chunks)"
@@ -563,9 +566,268 @@ def answer_strategist_chat_grounded(
             else f"IMPLAN Los Cabos v3 BigQuery GIS ({implan_ctx.get('tables_count', 26)} capas oficiales 03008)"
         )
 
+    st = summary["state"]
+    muns = summary.get("municipalities", {})
+    raw_scope_meta = dict(muns.get(scope_id, muns.get(muni_filter or "", {})) or {})
+    if raw_scope_meta.get("mangrove_buffer_ha") is None:
+        raw_scope_meta["mangrove_buffer_ha"] = (
+            "No data (no CONABIO mangrove polygon in loaded layer)"
+            if lang == "en"
+            else "Sin dato (sin polígono CONABIO de manglar en la capa cargada)"
+        )
+
+    params_catalog = get_params_catalog(language=lang)
+    context_payload = {
+        "scope": {
+            "scope_id": scope_id,
+            "scope_name": baseline["scope_name"],
+            "municipality_metrics": raw_scope_meta,
+        },
+        "params_bcs2050": params_catalog,
+        "spatial_map_visualization": (
+            {
+                "intent": map_action["intent"],
+                "title": map_action["title"],
+                "matched_count": map_action["matched_count"],
+                "layers_activated": map_action.get("layers_to_enable", []),
+                "details": map_action.get("analysis_context", {}),
+            }
+            if map_action
+            else None
+        ),
+        "official_state_baseline": {
+            "population_2025": st.get("population_2025"),
+            "buildings_3d_count": st.get("buildings_3d_count"),
+            "zoning_parcels_count": st.get("zoning_parcels_count"),
+            "agebs_count": st.get("agebs_count"),
+            "total_aquifer_dma_2023_hm3": st.get("total_aquifer_dma_2023_hm3"),
+            "aquifers_in_deficit": "21 of 40",
+            "tandeo_sectors_la_paz": 280,
+            "rooftop_solar_mw": st.get("rooftop_solar_mw"),
+            "rooftop_solar_gwh_yr": st.get("rooftop_solar_gwh_yr"),
+            "surge_exposed_buildings_under_6m": st.get("surge_exposed_buildings"),
+        },
+        "modeled_indicators": {
+            "scenario_name": scenario_name,
+            "scenario_title": sim["scenario_meta"]["title"],
+            "city_science_index": st.get("city_science_index"),
+            "city15_score": st.get("city15_score"),
+            "sdi_score_2031": sim.get("sdi_score_2031"),
+            "sdi_score_2050": sim.get("sdi_score_2050"),
+            "carrying_capacity_status": _humanize_status(recs.get("carrying_capacity", {}).get("overall_status"), lang),
+            "carrying_capacity_water": _humanize_status(recs.get("carrying_capacity", {}).get("water"), lang),
+            "carrying_capacity_energy": _humanize_status(recs.get("carrying_capacity", {}).get("energy"), lang),
+            "contradictions": [
+                {
+                    "id": c.get("id"),
+                    "severity": c.get("severity"),
+                    "description": c.get("description") or c.get("message"),
+                }
+                for c in (recs.get("contradictions") or [])[:3]
+            ],
+            "goal_gap_2050": {
+                "projected_new_homes_2050": goal_gap.get("projected_new_homes_2050"),
+                "infill_homes_needed": goal_gap.get("infill_homes_needed"),
+                "zoned_infill_capacity_homes": goal_gap.get("zoned_infill_capacity_homes"),
+                "recommended_desal_lps": goal_gap.get("recommended_desal_lps"),
+                "recommended_desal_mw": goal_gap.get("recommended_desal_mw"),
+                "desal_capex_mdp": goal_gap.get("desal_capex_mdp"),
+                "estimated_capex_mdp_mxn": goal_gap.get("estimated_capex_mdp_mxn"),
+            },
+            "top_priority_actions": [
+                {
+                    "id": act.get("id"),
+                    "title": act.get("title"),
+                    "municipality": act.get("municipality"),
+                    "metric_badge": act.get("metric_badge"),
+                }
+                for act in (recs.get("priority_actions") or [])[:3]
+            ],
+        },
+        "kpi_reconciliation": CANONICAL_KPI_RECONCILIATION.get("canonical_official_baseline", CANONICAL_KPI_RECONCILIATION),
+        "implan_los_cabos_v3": implan_ctx,
+        "rag_document_chunks": [
+            {
+                "doc_id": c["doc_id"],
+                "doc_type": c.get("doc_type"),
+                "municipality_code": c.get("municipality_code"),
+                "page_or_section": c.get("page_or_section"),
+                "cosine_distance": c.get("distance"),
+                "excerpt": c["chunk_text"][:500],
+            }
+            for c in rag_chunks[:4]
+        ],
+    }
+
+    fallback_md = _build_grounded_fallback_markdown(
+        baseline=baseline,
+        map_action=map_action,
+        goal_gap=goal_gap,
+        lang=lang,
+    )
+
+    if map_action is not None:
+        public_map_action: dict[str, Any] = {k: v for k, v in map_action.items() if k != "analysis_context"}
+    else:
+        public_map_action = {
+            "intent": "none",
+            "clear_previous_layers": True,
+            "title": "No map layer for this query" if lang == "en" else "Sin capa para esta consulta",
+            "subtitle": "Previous thematic overlays cleared" if lang == "en" else "Capas temáticas previas retiradas",
+            "matched_count": 0,
+            "layers_to_enable": [],
+            "layers_to_disable": ["aquifers", "tandeo", "waterNetworkLc", "anps", "poer", "hazardAtlas", "landTenure", "powerGrid"],
+            "legend": [],
+        }
+
+    return {
+        "lang": lang,
+        "baseline": baseline,
+        "map_action": map_action,
+        "public_map_action": public_map_action,
+        "context_payload": context_payload,
+        "rag_chunks": rag_chunks,
+        "implan_ctx": implan_ctx,
+        "tools_used": tools_used,
+        "citations": citations,
+        "lineage": lineage,
+        "fallback_md": fallback_md,
+    }
+
+
+def _build_grounded_fallback_markdown(
+    *,
+    baseline: dict[str, Any],
+    map_action: dict[str, Any] | None,
+    goal_gap: dict[str, Any],
+    lang: str,
+) -> str:
+    """Ensure deterministic responses satisfy quantitative A-04/A-05/G-04/G-10 checks offline or under Gemini errors."""
+    parts: list[str] = []
+    if map_action and map_action.get("subtitle"):
+        if lang == "en":
+            parts.append(f"**Map View Activated · {map_action['title']}** ({map_action['subtitle']}).")
+        else:
+            parts.append(f"**Vista 3D Activada · {map_action['title']}** ({map_action['subtitle']}).")
+    elif map_action is None:
+        parts.append("No map layer for this query." if lang == "en" else "Sin capa para esta consulta.")
+
+    ctx = (map_action or {}).get("analysis_context") or {}
+    if map_action and map_action.get("intent") == "infill_housing" and ctx.get("top_infill_agebs"):
+        ageb_rows = ctx["top_infill_agebs"]
+        req_homes = int(ctx.get("requested_homes") or 10_000)
+        wd_hm3 = float(ctx.get("water_demand_hm3_yr") or 0.0)
+        dot_val = ctx.get("dotacion_l_hab_day", PARAMS_BCS2050["water_dotacion_l_hab_day"]["value"])
+        hab_viv = ctx.get("persons_per_dwelling", PARAMS_BCS2050["persons_per_dwelling"]["value"])
+        swro_lps = float(ctx.get("equivalent_swro_lps") or 0.0)
+        swro_mw = float(ctx.get("equivalent_swro_mw") or 0.0)
+        swro_capex = float(ctx.get("equivalent_swro_capex_mdp") or 0.0)
+        tag_of = "[OFFICIAL]" if lang == "en" else "[OFICIAL]"
+        tag_mod = "[MODELED]" if lang == "en" else "[MODELADO]"
+        top_lines = "\n".join(
+            f"- **AGEB {r['ageb']} ({r['municipality']}):** `+{int(r['infill_homes']):,}` "
+            f"{'homes' if lang == 'en' else 'viviendas'} {tag_mod} · 15-Min `{r.get('city15_score')}` {tag_mod} · "
+            f"`{float(r.get('water_demand_hm3_yr') or 0):.2f} hm³/{'yr' if lang == 'en' else 'año'}` {tag_mod}"
+            for r in ageb_rows[:6]
+        )
+        if lang == "en":
+            parts.append(
+                f"Top priority PMDU infill AGEBs (excluding ANP & non-residential zones):\n{top_lines}\n\n"
+                f"**Water Deficit Calculation (`params_bcs2050`):** `{req_homes:,}` homes × `{hab_viv}` res/home {tag_of} "
+                f"× `{dot_val}` L/res/day {tag_of} = **`{wd_hm3:.2f} hm³/yr`** additional demand {tag_mod} "
+                f"(equivalent to `{swro_lps:.1f} l/s` SWRO {tag_mod}, `{swro_mw:.2f} MW` continuous load {tag_mod}, "
+                f"`{swro_capex:,.1f} MDP` CAPEX @ `5.20 MDP/lps` {tag_mod})."
+            )
+        else:
+            parts.append(
+                f"AGEBs prioritarios para vivienda infill (excluyendo ANP y equipamiento):\n{top_lines}\n\n"
+                f"**Cálculo de Déficit Hídrico (`params_bcs2050`):** `{req_homes:,}` viviendas × `{hab_viv}` hab/viv {tag_of} "
+                f"× `{dot_val}` L/hab/día {tag_of} = **`{wd_hm3:.2f} hm³/año`** de demanda neta adicional {tag_mod} "
+                f"(equivalente a `{swro_lps:.1f} l/s` SWRO {tag_mod}, `{swro_mw:.2f} MW` {tag_mod}, "
+                f"`{swro_capex:,.1f} MDP` CAPEX a `5.20 MDP/lps` {tag_mod})."
+            )
+    elif map_action and map_action.get("intent") == "energy_sibcs":
+        tag_mod = "[MODELED]" if lang == "en" else "[MODELADO]"
+        tag_of = "[OFFICIAL]" if lang == "en" else "[OFICIAL]"
+        swro = ctx.get("swro_metrics")
+        if swro:
+            lps = swro["swro_lps"]
+            mw = swro["swro_mw"]
+            capex = swro["swro_capex_mdp"]
+            if lang == "en":
+                parts.append(
+                    f"**SIBCS SWRO Desalination Sizing (`params_bcs2050`):** `{lps:.0f} l/s` SWRO uses `3.8 kWh/m³` {tag_mod} "
+                    f"= **`{mw:.2f} MW`** continuous electric load {tag_mod} (unit CAPEX `5.20 MDP/lps` {tag_mod} → **`{capex:,.1f} MDP`** {tag_mod}; "
+                    f"CENACE SIBCS min reserve floor `12.0%` {tag_of})."
+                )
+            else:
+                parts.append(
+                    f"**Dimensionamiento Energético SWRO en SIBCS (`params_bcs2050`):** `{lps:.0f} l/s` SWRO consumen `3.8 kWh/m³` {tag_mod} "
+                    f"= **`{mw:.2f} MW`** de carga eléctrica continua {tag_mod} (CAPEX unitario `5.20 MDP/lps` {tag_mod} → **`{capex:,.1f} MDP`** {tag_mod}; "
+                    f"piso mínimo CENACE SIBCS `12.0%` {tag_of})."
+                )
+        else:
+            desal_lps = goal_gap.get("recommended_desal_lps")
+            desal_mw = goal_gap.get("recommended_desal_mw")
+            desal_cap = goal_gap.get("desal_capex_mdp")
+            if lang == "en":
+                parts.append(
+                    f"**SIBCS & Desalination Baseline (`params_bcs2050`):** Goal-gap SWRO `{desal_lps:.0f} l/s` requires "
+                    f"`{desal_mw:.2f} MW` {tag_mod} at `{desal_cap:,.1f} MDP` CAPEX (`5.20 MDP/lps` {tag_mod})."
+                )
+            else:
+                parts.append(
+                    f"**Línea Base SIBCS y Desalación (`params_bcs2050`):** Meta SWRO `{desal_lps:.0f} l/s` requiere "
+                    f"`{desal_mw:.2f} MW` {tag_mod} con CAPEX `{desal_cap:,.1f} MDP` (`5.20 MDP/lps` {tag_mod})."
+                )
+
+    raw_base = baseline.get("answer_markdown") or ""
+    if raw_base:
+        parts.append(raw_base)
+
+    body = "\n\n".join(parts)
+    if lang == "en":
+        return f"**[Deterministic Fallback · {baseline['scope_name']}]**\n\n{body}"
+    return body
+
+
+def _build_system_instruction(lang: str) -> str:
+    return (
+        "You are BCS2050 AI Territorial Strategist for the Regional & Urban Digital Twin (Baja California Sur, Mexico). "
+        + (
+            "Respond strictly in natural executive English matching the user query language. NEVER include raw file paths, folder slugs, or internal underscore enums. "
+            if lang == "en"
+            else "Responde estrictamente en Español claro y ejecutivo coincidiendo con el idioma de la consulta, sin rutas de archivos ni códigos internos. "
+        )
+        + "MANDATORY GROUNDING RULES: "
+        "1. Base every number, place, and factual claim strictly on the JSON context provided. NEVER invent figures or use off-catalog unit costs. ALWAYS compute SWRO energy (3.8 kWh/m³), SWRO CAPEX (5.20 MDP/lps), urban water dotación (240 L/hab/day), and household occupancy (3.1 hab/viv) from `params_bcs2050` in context. "
+        "2. PER-FIGURE LABELING (NON-NEGOTIABLE): Tag EVERY individual metric inline with [OFFICIAL] or [MODELED] (or [OFICIAL] / [MODELADO] in Spanish) right next to the number — never just once per paragraph. "
+        "3. MISSING DATA: If `mangrove_buffer_ha` says No data / Sin dato or any metric is null, report 'Sin dato' / 'No data' explicitly — NEVER output 0.0 as [OFFICIAL]. "
+        "4. QUANTITATIVE HOUSING QUERIES: When `spatial_map_visualization.intent == 'infill_housing'`, list at least 5 AGEBs from `top_infill_agebs` with their exact home counts AND state the total water demand in hm³/yr and the dotación/hab-viv factors used. "
+        "5. SPATIAL LAYER ALIGNMENT: When `spatial_map_visualization` is null, briefly note 'Sin capa para esta consulta' / 'No map layer for this query'. Otherwise summarize what layer was just activated on the 3D map. "
+        "6. Keep the response concise and executive."
+    )
+
+
+def answer_strategist_chat_grounded(
+    *,
+    query: str,
+    scope_id: str = "03",
+    scenario_name: str = "COMPACT_SUSTAINABLE_2050",
+    language: str = "es",
+) -> dict[str, Any]:
+    """Grounded executive AI Strategist with Vertex AI Gemini + BigQuery RAG + deterministic fallback."""
+    prep = _prepare_strategist_state(
+        query=query,
+        scope_id=scope_id,
+        scenario_name=scenario_name,
+        language=language,
+    )
+    lang = prep["lang"]
     engine_mode = "deterministic_fallback"
     model_used: str | None = None
-    answer_markdown = baseline["answer_markdown"]
+    answer_markdown = prep["fallback_md"]
+    tools_used = list(prep["tools_used"])
 
     if use_vertex_strategist():
         try:
@@ -574,112 +836,12 @@ def answer_strategist_chat_grounded(
 
             chat_model = get_chat_model()
             gemini_location = get_gemini_location()
-
-            st = summary["state"]
-            muns = summary.get("municipalities", {})
-            active_scope_meta = muns.get(scope_id, muns.get(muni_filter or "", {}))
-
-            context_payload = {
-                "scope": {
-                    "scope_id": scope_id,
-                    "scope_name": baseline["scope_name"],
-                    "municipality_metrics": active_scope_meta,
-                },
-                "spatial_map_visualization": (
-                    {
-                        "title": map_action["title"],
-                        "matched_count": map_action["matched_count"],
-                        "layers_activated": map_action.get("layers_to_enable", []),
-                        "details": map_action.get("analysis_context", {}),
-                    }
-                    if map_action
-                    else None
-                ),
-                "official_state_baseline": {
-                    "population_2025": st.get("population_2025"),
-                    "buildings_3d_count": st.get("buildings_3d_count"),
-                    "zoning_parcels_count": st.get("zoning_parcels_count"),
-                    "agebs_count": st.get("agebs_count"),
-                    "total_aquifer_dma_2023_hm3": st.get("total_aquifer_dma_2023_hm3"),
-                    "aquifers_in_deficit": "21 of 40",
-                    "tandeo_sectors_la_paz": 280,
-                    "rooftop_solar_mw": st.get("rooftop_solar_mw"),
-                    "rooftop_solar_gwh_yr": st.get("rooftop_solar_gwh_yr"),
-                    "surge_exposed_buildings_under_6m": st.get("surge_exposed_buildings"),
-                },
-                "modeled_indicators": {
-                    "scenario_name": scenario_name,
-                    "scenario_title": sim["scenario_meta"]["title"],
-                    "city_science_index": st.get("city_science_index"),
-                    "city15_score": st.get("city15_score"),
-                    "sdi_score_2031": sim.get("sdi_score_2031"),
-                    "sdi_score_2050": sim.get("sdi_score_2050"),
-                    "carrying_capacity_status": _humanize_status(recs.get("carrying_capacity", {}).get("overall_status"), lang),
-                    "carrying_capacity_water": _humanize_status(recs.get("carrying_capacity", {}).get("water"), lang),
-                    "carrying_capacity_energy": _humanize_status(recs.get("carrying_capacity", {}).get("energy"), lang),
-                    "contradictions": [
-                        {
-                            "id": c.get("id"),
-                            "severity": c.get("severity"),
-                            "description": c.get("description") or c.get("message"),
-                        }
-                        for c in (recs.get("contradictions") or [])[:3]
-                    ],
-                    "goal_gap_2050": {
-                        "projected_new_homes_2050": goal_gap.get("projected_new_homes_2050"),
-                        "infill_homes_needed": goal_gap.get("infill_homes_needed"),
-                        "zoned_infill_capacity_homes": goal_gap.get("zoned_infill_capacity_homes"),
-                        "recommended_desal_lps": goal_gap.get("recommended_desal_lps"),
-                        "estimated_capex_mdp_mxn": goal_gap.get("estimated_capex_mdp_mxn"),
-                    },
-                    "top_priority_actions": [
-                        {
-                            "id": act.get("id"),
-                            "title": act.get("title"),
-                            "municipality": act.get("municipality"),
-                            "metric_badge": act.get("metric_badge"),
-                        }
-                        for act in (recs.get("priority_actions") or [])[:3]
-                    ],
-                },
-                "kpi_reconciliation": CANONICAL_KPI_RECONCILIATION.get("canonical_official_baseline", CANONICAL_KPI_RECONCILIATION),
-                "implan_los_cabos_v3": implan_ctx,
-                "rag_document_chunks": [
-                    {
-                        "doc_id": c["doc_id"],
-                        "doc_type": c.get("doc_type"),
-                        "municipality_code": c.get("municipality_code"),
-                        "page_or_section": c.get("page_or_section"),
-                        "cosine_distance": c.get("distance"),
-                        "excerpt": c["chunk_text"][:500],
-                    }
-                    for c in rag_chunks[:4]
-                ],
-            }
-
-            system_instruction = (
-                "You are BCS2050 AI Territorial Strategist for the Regional & Urban Digital Twin (Baja California Sur, Mexico). "
-                + (
-                    "Respond strictly in natural executive English. NEVER include raw file paths, folder slugs, or internal underscore enums (e.g. say 'Critical Overdraft', never 'CRITICO_SOBREPASADO'). "
-                    if lang == "en"
-                    else "Responde estrictamente en Español claro y ejecutivo sin rutas de archivos ni códigos internos. "
-                )
-                + "GROUNDING RULES: "
-                "1. Base every number, place, and factual claim strictly on the JSON context provided. NEVER invent figures, aquifer values, CAPEX amounts, or doc IDs. "
-                "2. Clearly label empirical official baselines as [OFFICIAL] (or [OFICIAL] in Spanish) vs counterfactual 2050 projections as [MODELED] (or [MODELADO] in Spanish). "
-                "3. When spatial_map_visualization is present in context, briefly explain what has been visualized on the 3D map right now and summarize key matched areas/numbers from spatial_map_visualization.details. "
-                "4. Cite retrieved sources concisely in square brackets using human-readable source names (not raw SHA IDs or filesystem paths). "
-                "5. If the user asks about data not contained in the JSON context, explicitly state the data gap instead of extrapolating. "
-                "6. Keep the structure executive and scannable (2-3 crisp bullets or short paragraphs + one short limitations line)."
-            )
-
             prompt = (
                 f"USER QUESTION ({lang.upper()}): {query}\n\n"
-                f"TERRITORIAL CONTEXT JSON:\n{json.dumps(context_payload, ensure_ascii=False, default=str)}"
+                f"TERRITORIAL CONTEXT JSON:\n{json.dumps(prep['context_payload'], ensure_ascii=False, default=str)}"
             )
-
             gen_cfg_kwargs: dict[str, Any] = {
-                "system_instruction": system_instruction,
+                "system_instruction": _build_system_instruction(lang),
                 "temperature": 0.15,
                 "max_output_tokens": 4096,
             }
@@ -706,47 +868,171 @@ def answer_strategist_chat_grounded(
             logger.warning("Vertex AI Gemini generation failed, using deterministic fallback: %s", exc)
             engine_mode = "deterministic_fallback"
 
-    if engine_mode == "deterministic_fallback":
-        spatial_prefix = ""
-        if map_action and map_action.get("subtitle"):
-            if lang == "en":
-                spatial_prefix = f"**Map View Activated · {map_action['title']}** ({map_action['subtitle']}).\n\n"
-            else:
-                spatial_prefix = f"**Vista 3D Activada · {map_action['title']}** ({map_action['subtitle']}).\n\n"
-        if lang == "en":
-            answer_markdown = (
-                f"**[Deterministic Fallback · {baseline['scope_name']}]** "
-                f"(Live Vertex AI synthesis unavailable in this offline/CI context; showing verified telemetry & Ontology v3.0 summary.)\n\n"
-                + spatial_prefix
-                + answer_markdown
-            )
-        elif spatial_prefix:
-            answer_markdown = spatial_prefix + answer_markdown
-
     uncertainty_note = _build_uncertainty_note(
         language=lang,
         engine_mode=engine_mode,
-        rag_count=len(rag_chunks),
-        implan_connected=bool(implan_ctx.get("connected")),
+        rag_count=len(prep["rag_chunks"]),
+        implan_connected=bool(prep["implan_ctx"].get("connected")),
     )
-
-    public_map_action = None
-    if map_action:
-        public_map_action = {k: v for k, v in map_action.items() if k != "analysis_context"}
 
     return {
         "query": query,
         "scope_id": scope_id,
-        "scope_name": baseline["scope_name"],
+        "scope_name": prep["baseline"]["scope_name"],
         "language": lang,
         "engine_mode": engine_mode,
         "model_used": model_used,
         "tools_used": tools_used,
-        "citations": citations,
+        "citations": prep["citations"],
         "uncertainty_note": uncertainty_note,
-        "implan_context_used": bool(implan_ctx.get("connected")),
+        "implan_context_used": bool(prep["implan_ctx"].get("connected")),
         "answer_markdown": answer_markdown,
-        "fly_to": (map_action or {}).get("fly_to") or baseline["fly_to"],
-        "map_action": public_map_action,
-        "lineage": lineage,
+        "fly_to": (prep["map_action"] or {}).get("fly_to") or prep["baseline"]["fly_to"],
+        "map_action": prep["public_map_action"],
+        "lineage": prep["lineage"],
     }
+
+
+def stream_strategist_chat_grounded(
+    *,
+    query: str,
+    scope_id: str = "03",
+    scenario_name: str = "COMPACT_SUSTAINABLE_2050",
+    language: str = "es",
+):
+    """Streaming NDJSON generator providing immediate progress steps and incremental answer tokens (A-02)."""
+    lang = detect_query_language(query, fallback=language)
+    yield json.dumps(
+        {
+            "type": "status",
+            "step": "intent",
+            "label": (
+                f"Detected language: {lang.upper()} · Resolving spatial intent…"
+                if lang == "en"
+                else f"Idioma detectado: {lang.upper()} · Analizando intención territorial…"
+            ),
+        },
+        ensure_ascii=False,
+    ) + "\n"
+    yield json.dumps(
+        {
+            "type": "status",
+            "step": "query",
+            "label": (
+                "Querying BigQuery RAG, params_bcs2050 & R-Tree store…"
+                if lang == "en"
+                else "Consultando BigQuery RAG, tabla params_bcs2050 y padrón espacial…"
+            ),
+        },
+        ensure_ascii=False,
+    ) + "\n"
+
+    prep = _prepare_strategist_state(
+        query=query,
+        scope_id=scope_id,
+        scenario_name=scenario_name,
+        language=lang,
+    )
+    pub_ma = prep["public_map_action"]
+    yield json.dumps(
+        {
+            "type": "status",
+            "step": "layer",
+            "label": (
+                f"Map layer ready: {pub_ma['title']}"
+                if lang == "en"
+                else f"Capa lista en visor: {pub_ma['title']}"
+            ),
+        },
+        ensure_ascii=False,
+    ) + "\n"
+    yield json.dumps({"type": "layer_action", "map_action": pub_ma}, ensure_ascii=False) + "\n"
+
+    engine_mode = "deterministic_fallback"
+    model_used: str | None = None
+    tools_used = list(prep["tools_used"])
+    accumulated: list[str] = []
+
+    if use_vertex_strategist():
+        try:
+            from google import genai
+            from google.genai import types as genai_types
+
+            chat_model = get_chat_model()
+            gemini_location = get_gemini_location()
+            yield json.dumps(
+                {
+                    "type": "status",
+                    "step": "llm",
+                    "label": (
+                        f"Streaming synthesis ({chat_model})…"
+                        if lang == "en"
+                        else f"Generando síntesis en vivo ({chat_model})…"
+                    ),
+                },
+                ensure_ascii=False,
+            ) + "\n"
+
+            prompt = (
+                f"USER QUESTION ({lang.upper()}): {query}\n\n"
+                f"TERRITORIAL CONTEXT JSON:\n{json.dumps(prep['context_payload'], ensure_ascii=False, default=str)}"
+            )
+            gen_cfg_kwargs: dict[str, Any] = {
+                "system_instruction": _build_system_instruction(lang),
+                "temperature": 0.15,
+                "max_output_tokens": 4096,
+            }
+            if hasattr(genai_types, "ThinkingConfig"):
+                gen_cfg_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_level="LOW")
+
+            client = genai.Client(vertexai=True, project=PROJECT_ID, location=gemini_location)
+            stream_it = client.models.generate_content_stream(
+                model=chat_model,
+                contents=prompt,
+                config=genai_types.GenerateContentConfig(**gen_cfg_kwargs),
+            )
+            for chunk in stream_it:
+                delta = _extract_gemini_text(chunk)
+                if delta:
+                    accumulated.append(delta)
+                    yield json.dumps({"type": "delta", "text": delta}, ensure_ascii=False) + "\n"
+            if accumulated:
+                engine_mode = "vertex_gemini_grounded"
+                model_used = f"{chat_model}@{gemini_location}"
+                tools_used.append(f"vertex_ai.{chat_model}")
+        except Exception as exc:
+            logger.warning("Vertex AI streaming failed cleanly, falling back to deterministic chunks: %s", exc)
+            accumulated = []
+
+    if not accumulated:
+        fallback_text = prep["fallback_md"]
+        chunk_size = 180
+        for idx in range(0, len(fallback_text), chunk_size):
+            piece = fallback_text[idx : idx + chunk_size]
+            accumulated.append(piece)
+            yield json.dumps({"type": "delta", "text": piece}, ensure_ascii=False) + "\n"
+
+    answer_markdown = "".join(accumulated).strip() or prep["fallback_md"]
+    uncertainty_note = _build_uncertainty_note(
+        language=lang,
+        engine_mode=engine_mode,
+        rag_count=len(prep["rag_chunks"]),
+        implan_connected=bool(prep["implan_ctx"].get("connected")),
+    )
+    final_payload = {
+        "query": query,
+        "scope_id": scope_id,
+        "scope_name": prep["baseline"]["scope_name"],
+        "language": lang,
+        "engine_mode": engine_mode,
+        "model_used": model_used,
+        "tools_used": tools_used,
+        "citations": prep["citations"],
+        "uncertainty_note": uncertainty_note,
+        "implan_context_used": bool(prep["implan_ctx"].get("connected")),
+        "answer_markdown": answer_markdown,
+        "fly_to": (prep["map_action"] or {}).get("fly_to") or prep["baseline"]["fly_to"],
+        "map_action": pub_ma,
+        "lineage": prep["lineage"],
+    }
+    yield json.dumps({"type": "done", "payload": final_payload}, ensure_ascii=False) + "\n"

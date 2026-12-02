@@ -230,6 +230,16 @@ def compute_trajectory_vvuq(
             "demographic_2020_2025_ape_pct": HISTORICAL_VALIDATION_METRICS["demographic_2020_2025_state"]["ape_snapshot_levers_pct"],
             "aquifer_2020_2023_rmse_hm3": HISTORICAL_VALIDATION_METRICS["aquifer_2020_2023_conagua"]["all_40_zero_drift_rmse_hm3"],
             "aquifer_primary_5_rmse_hm3": HISTORICAL_VALIDATION_METRICS["aquifer_2020_2023_conagua"]["primary_5_modeled_rmse_hm3"],
+            "aquifer_rmse_label": (
+                f"Water balance RMSE (CONAGUA 2020–2023, 40 aquifers): {HISTORICAL_VALIDATION_METRICS['aquifer_2020_2023_conagua']['all_40_zero_drift_rmse_hm3']:.3f} hm³/yr"
+                if lang == "en"
+                else f"RMSE balance acuífero (CONAGUA 2020–2023, 40 acuíferos): {HISTORICAL_VALIDATION_METRICS['aquifer_2020_2023_conagua']['all_40_zero_drift_rmse_hm3']:.3f} hm³/año"
+            ),
+            "demographic_mape_label": (
+                f"Municipal population MAPE (INEGI 2010–2020): {HISTORICAL_VALIDATION_METRICS['demographic_2010_2020_municipal']['mape_pct']:.2f}%"
+                if lang == "en"
+                else f"MAPE población municipal (INEGI 2010–2020): {HISTORICAL_VALIDATION_METRICS['demographic_2010_2020_municipal']['mape_pct']:.2f}%"
+            ),
         },
         p10_p50_p90_uncertainty_band=p10_50_90,
         assumptions=(

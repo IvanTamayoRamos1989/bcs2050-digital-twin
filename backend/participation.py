@@ -14,6 +14,7 @@ from backend.config import (
     DIGITAL_TWIN_ROOT,
     get_firestore_database,
     get_planner_api_tokens,
+    require_auth_for_exports,
     use_firestore_cache,
 )
 
@@ -582,11 +583,43 @@ def get_governance_summary(language: str = "es") -> dict[str, Any]:
         "steering_committee": steering_committee,
         "data_classification_tiers": tiers,
         "technical_controls": {
+            "tier2_export_rbac_enabled": require_auth_for_exports(),
             "planner_rbac_tokens_configured": bool(get_planner_api_tokens()),
             "ageb_h3_public_aggregation": True,
             "participation_pii_auto_redaction": True,
             "participation_pre_moderation": True,
             "wcag_21_aa_accessible_ui": True,
         },
+        "third_party_licenses": (
+            [
+                {
+                    "provider": "Cesium ion SaaS",
+                    "asset": "CesiumJS 3D Globe Engine + Cesium World Terrain / Photorealistic 3D Tiles bridge",
+                    "status": "Pending Commercial / Public Portal tier confirmation before public launch (Issue #130)",
+                    "action_required": "Confirm institutional Commercial license with Cesium GS or remove public ion token.",
+                },
+                {
+                    "provider": "Google Maps Platform · Map Tiles API",
+                    "asset": "Google Photorealistic 3D Tiles",
+                    "status": "Commercial public-portal ToS & attribution review active",
+                    "action_required": "Preserve visible Google attribution watermark & verify Cloud billing quota cap.",
+                },
+            ]
+            if is_en
+            else [
+                {
+                    "provider": "Cesium ion SaaS",
+                    "asset": "Motor CesiumJS 3D + Terreno Mundial / puente 3D Tiles",
+                    "status": "Confirmación de plan Comercial / Portal Público pendiente previo a apertura (Issue #130)",
+                    "action_required": "Confirmar licencia institucional Comercial con Cesium GS antes de publicar al público.",
+                },
+                {
+                    "provider": "Google Maps Platform · Map Tiles API",
+                    "asset": "Google Photorealistic 3D Tiles",
+                    "status": "Revisión activa de TdS comercial y atribución en portal público",
+                    "action_required": "Mantener marca de agua/atribución visible y tope de cuota en Cloud Billing.",
+                },
+            ]
+        ),
         "documents": docs_out,
     }

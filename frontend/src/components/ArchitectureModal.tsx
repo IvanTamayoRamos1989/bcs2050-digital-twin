@@ -34,6 +34,35 @@ export const ArchitectureModal: React.FC<Props> = ({
   const [activeTab, setActiveTab] = useState<"governance" | "cad">(initialSection);
   const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
   const [loadedLang, setLoadedLang] = useState<string>("");
+  const [plannerToken, setPlannerToken] = useState<string>(() => TwinAPI.getStoredPlannerToken());
+  const [exportNotice, setExportNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const [downloadingKind, setDownloadingKind] = useState<string | null>(null);
+
+  const handleProtectedDownload = async (kind: "dxf" | "obj3d" | "bim-package" | "unreal-manifest") => {
+    setExportNotice(null);
+    setDownloadingKind(kind);
+    try {
+      const { filename, bytes } = await TwinAPI.downloadProtectedExport(kind, exportOpts, plannerToken);
+      setExportNotice({
+        tone: "ok",
+        text: isEn
+          ? `Downloaded ${filename} (${(bytes / 1024).toFixed(1)} KB)`
+          : `Descargado ${filename} (${(bytes / 1024).toFixed(1)} KB)`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setExportNotice({
+        tone: "err",
+        text: msg.includes("401")
+          ? isEn
+            ? "HTTP 401 — Tier-2 RBAC active: enter a valid SEPUIMM / IMPLAN planner token above to download DXF/BIM packages."
+            : "HTTP 401 — RBAC Nivel 2 activo: ingresa un token autorizado SEPUIMM / IMPLAN arriba para descargar paquetes DXF/BIM."
+          : msg,
+      });
+    } finally {
+      setDownloadingKind(null);
+    }
+  };
 
   useEffect(() => {
     if (open) setActiveTab(initialSection);
@@ -251,6 +280,24 @@ export const ArchitectureModal: React.FC<Props> = ({
                     </div>
                   ))}
                 </div>
+
+                {governance?.third_party_licenses && governance.third_party_licenses.length > 0 && (
+                  <div className="mt-3 space-y-1.5 border-t border-[var(--hig-divider)] pt-3">
+                    <p className="text-[10.5px] font-semibold text-[var(--hig-ink)]">
+                      {isEn ? "3D Tiles & Engine Commercial Licensing Register (G-09)" : "Registro de Licencias Comerciales 3D Tiles y Motor (G-09)"}
+                    </p>
+                    <div className="grid sm:grid-cols-2 gap-2">
+                      {governance.third_party_licenses.map((lic) => (
+                        <div key={lic.provider} className="rounded-xl bg-[var(--hig-pill-bg)] p-2.5 space-y-0.5 text-[10px]">
+                          <p className="font-semibold text-[var(--hig-ink)]">{lic.provider}</p>
+                          <p className="text-[var(--hig-cyan)]">{lic.asset}</p>
+                          <p className="font-medium text-[var(--hig-amber)]">{lic.status}</p>
+                          <p className="text-[var(--hig-ink-2)]">{lic.action_required}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Benchmarks */}
@@ -449,51 +496,88 @@ export const ArchitectureModal: React.FC<Props> = ({
                   </p>
                 )}
 
+                <div className="rounded-xl bg-[var(--hig-pill-bg)] p-2.5 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-semibold text-[var(--hig-ink)]">
+                      {isEn
+                        ? "Tier-2 RBAC Authorization Token (SEPUIMM / IMPLAN / Team · G-08)"
+                        : "Token de Autorización RBAC Nivel 2 (SEPUIMM / IMPLAN / Equipo · G-08)"}
+                    </span>
+                    <span className="rounded-full bg-[#FF9F0A]/15 px-2 py-0.5 font-mono-num text-[9.5px] font-semibold text-[var(--hig-amber)]">
+                      {isEn ? "Anonymous DXF/BIM blocked (401)" : "Anónimos bloqueados (401)"}
+                    </span>
+                  </div>
+                  <input
+                    type="password"
+                    value={plannerToken}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPlannerToken(val);
+                      TwinAPI.setStoredPlannerToken(val);
+                    }}
+                    placeholder={isEn ? "Enter X-BCS-Planner-Token for Tier-2 exports..." : "Ingresa X-BCS-Planner-Token para exportes Nivel 2..."}
+                    className="ios-input w-full rounded-lg px-2.5 py-1.5 font-mono-num text-[11px]"
+                  />
+                  {exportNotice && (
+                    <p
+                      className={`text-[10.5px] font-medium ${
+                        exportNotice.tone === "ok" ? "text-[var(--hig-green)]" : "text-[var(--hig-red)]"
+                      }`}
+                    >
+                      {exportNotice.text}
+                    </p>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
-                  <a
-                    href={TwinAPI.buildExportUrl("dxf", exportOpts)}
-                    download
-                    className="flex items-center justify-between gap-2 rounded-xl bg-[#0A84FF]/15 px-3 py-2.5 text-[var(--hig-accent)] hover:bg-[#0A84FF]/25 transition-colors"
+                  <button
+                    type="button"
+                    disabled={downloadingKind !== null}
+                    onClick={() => handleProtectedDownload("dxf")}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[#0A84FF]/15 px-3 py-2.5 text-left text-[var(--hig-accent)] hover:bg-[#0A84FF]/25 disabled:opacity-60 transition-colors cursor-pointer"
                   >
                     <div>
                       <p className="font-semibold text-[11.5px] text-[var(--hig-ink)]">.DXF 3D UTM 12N</p>
-                      <p className="text-[10px] text-[var(--hig-accent)]">Civil 3D / InfraWorks</p>
+                      <p className="text-[10px] text-[var(--hig-accent)]">Civil 3D / InfraWorks (RBAC)</p>
                     </div>
                     <Download className="h-3.5 w-3.5 shrink-0" />
-                  </a>
-                  <a
-                    href={TwinAPI.buildExportUrl("obj3d", exportOpts)}
-                    download
-                    className="flex items-center justify-between gap-2 rounded-xl bg-[#30D158]/15 px-3 py-2.5 text-[var(--hig-green)] hover:bg-[#30D158]/25 transition-colors"
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingKind !== null}
+                    onClick={() => handleProtectedDownload("obj3d")}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[#30D158]/15 px-3 py-2.5 text-left text-[var(--hig-green)] hover:bg-[#30D158]/25 disabled:opacity-60 transition-colors cursor-pointer"
                   >
                     <div>
                       <p className="font-semibold text-[11.5px] text-[var(--hig-ink)]">{isEn ? ".OBJ 3D Mesh" : ".OBJ Malla 3D"}</p>
-                      <p className="text-[10px] text-[var(--hig-green)]">Lumion / Unreal Engine</p>
+                      <p className="text-[10px] text-[var(--hig-green)]">Lumion / Unreal (RBAC)</p>
                     </div>
                     <Download className="h-3.5 w-3.5 shrink-0" />
-                  </a>
-                  <a
-                    href={TwinAPI.buildExportUrl("bim-package", exportOpts)}
-                    download
-                    className="flex items-center justify-between gap-2 rounded-xl bg-[#BF5AF2]/15 px-3 py-2.5 text-[#8944AB] hover:bg-[#BF5AF2]/25 transition-colors"
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingKind !== null}
+                    onClick={() => handleProtectedDownload("bim-package")}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[#BF5AF2]/15 px-3 py-2.5 text-left text-[#8944AB] hover:bg-[#BF5AF2]/25 disabled:opacity-60 transition-colors cursor-pointer"
                   >
                     <div>
                       <p className="font-semibold text-[11.5px] text-[var(--hig-ink)]">BIM ISO 19650</p>
-                      <p className="text-[10px] text-[#8944AB]">Revit / ACC / Tandem</p>
+                      <p className="text-[10px] text-[#8944AB]">Revit / ACC / Tandem (RBAC)</p>
                     </div>
                     <Download className="h-3.5 w-3.5 shrink-0" />
-                  </a>
-                  <a
-                    href={TwinAPI.buildExportUrl("unreal-manifest", exportOpts)}
-                    download
-                    className="flex items-center justify-between gap-2 rounded-xl bg-[#FF9F0A]/15 px-3 py-2.5 text-[var(--hig-amber)] hover:bg-[#FF9F0A]/25 transition-colors"
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingKind !== null}
+                    onClick={() => handleProtectedDownload("unreal-manifest")}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-[#FF9F0A]/15 px-3 py-2.5 text-left text-[var(--hig-amber)] hover:bg-[#FF9F0A]/25 disabled:opacity-60 transition-colors cursor-pointer"
                   >
                     <div>
                       <p className="font-semibold text-[11.5px] text-[var(--hig-ink)]">Cesium for Unreal</p>
-                      <p className="text-[10px] text-[var(--hig-amber)]">{isEn ? "UE5 Scene + Camera" : "Escena UE5 + Cámara"}</p>
+                      <p className="text-[10px] text-[var(--hig-amber)]">{isEn ? "UE5 Scene + Camera (RBAC)" : "Escena UE5 + Cámara (RBAC)"}</p>
                     </div>
                     <Download className="h-3.5 w-3.5 shrink-0" />
-                  </a>
+                  </button>
                   <a
                     href={TwinAPI.buildH3ExportUrl(7, "geojson", selectedCorridor === "__viewport__" ? currentBbox : null)}
                     download

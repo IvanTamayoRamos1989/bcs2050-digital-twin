@@ -130,17 +130,18 @@ export const CesiumGlobe3D: React.FC<Props> = ({
   const applyAgebStyling = (
     ds: Cesium.GeoJsonDataSource | null,
     visible: boolean,
-    extrude: boolean,
+    _extrude: boolean,
     metric: AgebMetricKey,
-    scale: number,
+    _scale: number,
     cvdSafe: boolean,
   ) => {
     if (!ds) return;
     ds.show = visible;
     if (!visible) return;
     const meta = METRIC_CATALOG[metric];
-    const fillAlpha = extrude ? 105 : 52;
-    const lineColor = new Cesium.ConstantProperty(Cesium.Color.fromBytes(226, 232, 240, 115));
+    // U-06: Cap drape alpha <= 0.35 (<= 88/255) clamped to terrain UNDER 3D buildings so streets & buildings stay legible
+    const fillAlpha = 76;
+    const lineColor = new Cesium.ConstantProperty(Cesium.Color.fromBytes(226, 232, 240, 110));
 
     for (const ent of ds.entities.values) {
       if (ent.polygon && ent.properties) {
@@ -151,13 +152,10 @@ export const CesiumGlobe3D: React.FC<Props> = ({
         ent.polygon.outline = new Cesium.ConstantProperty(true);
         ent.polygon.outlineColor = lineColor;
         ent.polygon.outlineWidth = new Cesium.ConstantProperty(1);
-        ent.polygon.height = new Cesium.ConstantProperty(1.0);
-        if (extrude) {
-          const cappedH = Math.min(240, Math.max(12, (val / Math.max(1, meta.maxValue)) * 200 * scale));
-          ent.polygon.extrudedHeight = new Cesium.ConstantProperty(cappedH);
-        } else {
-          ent.polygon.extrudedHeight = undefined;
-        }
+        ent.polygon.height = undefined;
+        ent.polygon.extrudedHeight = undefined;
+        ent.polygon.perPositionHeight = new Cesium.ConstantProperty(false);
+        ent.polygon.classificationType = new Cesium.ConstantProperty(Cesium.ClassificationType.TERRAIN);
       }
     }
   };
@@ -517,7 +515,8 @@ export const CesiumGlobe3D: React.FC<Props> = ({
         clearH3();
         const ds = new Cesium.CustomDataSource("bcs_h3_globe");
         const meta = METRIC_CATALOG[activeMetric];
-        const alpha = h3Extruded ? 135 : 80;
+        // U-06: Ground-draped alpha <= 0.35 (<= 88/255) under 3D buildings so streets remain sharp
+        const alpha = 78;
         const cumScale =
           activeMetric === "solar_mw" || activeMetric === "infill_homes_potential"
             ? globeRes === 5
@@ -527,24 +526,29 @@ export const CesiumGlobe3D: React.FC<Props> = ({
                 : 2.0
             : 1;
         for (const cell of grid.cells || []) {
-          const boundary = cellToBoundary(cell.h3_index);
           const coords: number[] = [];
-          for (const [lat, lon] of boundary) {
-            coords.push(lon, lat);
+          if (cell.clipped_polygon && cell.clipped_polygon.length >= 3) {
+            for (const [lon, lat] of cell.clipped_polygon) {
+              coords.push(lon, lat);
+            }
+          } else {
+            const boundary = cellToBoundary(cell.h3_index);
+            for (const [lat, lon] of boundary) {
+              coords.push(lon, lat);
+            }
           }
           if (coords.length < 6) continue;
           const rawVal = Number(cell[activeMetric] ?? 0);
           const scaledVal = rawVal / cumScale;
           const [r, g, b] = interpolateMetricColor(scaledVal, meta, alpha, colorblindSafe);
-          const norm = Math.max(0.08, Math.min(1.0, scaledVal / Math.max(1, meta.maxValue)));
           ds.entities.add({
             polygon: {
               hierarchy: Cesium.Cartesian3.fromDegreesArray(coords),
-              height: 5,
-              extrudedHeight: h3Extruded ? Math.round(norm * (globeRes === 5 ? 2200 : globeRes === 6 ? 1100 : 520) * extrusionScale) : undefined,
+              perPositionHeight: false,
+              classificationType: Cesium.ClassificationType.TERRAIN,
               material: Cesium.Color.fromBytes(r, g, b, alpha),
               outline: true,
-              outlineColor: Cesium.Color.fromBytes(226, 232, 240, 140),
+              outlineColor: Cesium.Color.fromBytes(226, 232, 240, 145),
             },
           });
         }

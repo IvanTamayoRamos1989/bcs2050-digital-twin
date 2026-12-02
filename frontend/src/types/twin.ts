@@ -57,8 +57,9 @@ export interface MunicipalitySummary {
   carrying_resilience_score: number;
   socioecon_score: number;
   ipcc_slr_2050_ssp585_m: number;
-  mangrove_buffer_ha: number;
   coastal_erosion_sites: number;
+  mangrove_buffer_ha: number | null;
+  demography_source?: string;
   camera: CameraPreset;
 }
 
@@ -245,6 +246,7 @@ export interface H3CellRecord {
   resolution: number;
   lon: number;
   lat: number;
+  clipped_polygon?: [number, number][];
   area_km2: number;
   mun_code: string;
   city_name: string;
@@ -346,6 +348,7 @@ export interface SimulationTrajectoryPoint {
   flood_mitigated_pct: number;
   period_capex_mdp: number;
   sdi_score_100: number;
+  deployed_rooftop_solar_mw?: number;
   carrying_capacity_status: string;
   sdi_p10?: number;
   sdi_p50?: number;
@@ -454,10 +457,42 @@ export interface ScenarioDataConstraints {
     benchmark_plans: BestPracticePlanRef[];
   } | null;
   bau_delta_2050?: {
+    year?: number;
     sdi_delta: number;
+    scenario_sdi?: number;
+    bau_sdi?: number;
     aquifer_delta_hm3: number;
+    scenario_aquifer_hm3_yr?: number;
+    bau_aquifer_hm3_yr?: number;
     sibcs_margin_delta_pct: number;
+    scenario_sibcs_pct?: number;
+    bau_sibcs_pct?: number;
     sprawl_avoided_ha: number;
+    sprawl_avoided_active_year_ha?: number;
+  };
+  bau_delta_active_year?: {
+    year?: number;
+    sdi_delta: number;
+    scenario_sdi?: number;
+    bau_sdi?: number;
+    aquifer_delta_hm3: number;
+    scenario_aquifer_hm3_yr?: number;
+    bau_aquifer_hm3_yr?: number;
+    sibcs_margin_delta_pct: number;
+    scenario_sibcs_pct?: number;
+    bau_sibcs_pct?: number;
+    sprawl_avoided_ha: number;
+    sprawl_avoided_active_year_ha?: number;
+  };
+  feasible_potential?: {
+    technical_infill_homes: number;
+    feasible_infill_homes: number;
+    water_headroom_hm3_yr: number;
+    water_limiting_citation: string;
+    technical_solar_mw: number;
+    feasible_solar_mw: number;
+    grid_hosting_cap_pct: number;
+    grid_limiting_citation: string;
   };
 }
 
@@ -495,6 +530,9 @@ export interface GoalGapResponse {
   infill_absorption_coverage_pct: number;
   target_solar_mw: number;
   recommended_desal_lps: number;
+  recommended_desal_mw?: number;
+  desal_capex_mdp?: number;
+  params_version?: string;
   estimated_capex_mdp_mxn: number;
   capex_breakdown_mdp: Record<string, number>;
   pillars: { id: string; label: string; unit: string; current: number; target: number; gap: number }[];
@@ -605,6 +643,8 @@ export interface ParetoScenarioOption {
   overall_feasibility: "FEASIBLE" | "CONSTRAINED" | "INFEASIBLE";
   feasible_score_pct: number;
   sdi_per_1000_mdp: number;
+  converged_with?: string[];
+  convergence_note?: string | null;
 }
 
 export interface ScenarioOptimizeResponse {
@@ -634,6 +674,7 @@ export interface ChatMapAction {
   legend?: ChatMapLegendItem[];
   highlight_geojson?: GeoJSON.FeatureCollection | null;
   clear_highlight?: boolean;
+  clear_previous_layers?: boolean;
   scenario_action?: {
     open_scenarios_tab?: boolean;
     scope_id?: string;
@@ -926,13 +967,37 @@ export interface GovernanceDocumentSpec {
   size_bytes: number;
 }
 
+export interface ThirdPartyLicenseItem {
+  provider: string;
+  asset: string;
+  status: string;
+  action_required: string;
+}
+
 export interface GovernanceSummaryResponse {
   framework: string;
   legal_frameworks: string[];
   steering_committee: { entity: string; role: string }[];
   data_classification_tiers: { tier: string; license: string; scope: string }[];
   technical_controls: Record<string, boolean>;
+  third_party_licenses?: ThirdPartyLicenseItem[];
   documents: GovernanceDocumentSpec[];
+}
+
+export interface ParamCatalogEntry {
+  key: string;
+  value: number;
+  unit: string;
+  source: string;
+  date: string;
+  classification: "OFFICIAL" | "MODELED" | string;
+  note: string;
+}
+
+export interface ParamsCatalogResponse {
+  table: string;
+  count: number;
+  parameters: ParamCatalogEntry[];
 }
 
 export interface ClientConfigResponse {

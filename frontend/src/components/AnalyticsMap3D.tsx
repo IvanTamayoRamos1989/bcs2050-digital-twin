@@ -63,6 +63,8 @@ interface Props {
   onMapClickForPin?: (lon: number, lat: number) => void;
   onCancelPinPlacement?: () => void;
   selectedAgebId: string | null;
+  highlightedAgebId?: string | null;
+  scopeTotalBuildings?: number;
   h3Resolution?: H3ResolutionMode;
   h3Extruded?: boolean;
   selectedH3Index?: string | null;
@@ -148,6 +150,8 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   onMapClickForPin,
   onCancelPinPlacement,
   selectedAgebId,
+  highlightedAgebId = null,
+  scopeTotalBuildings = 396823,
   h3Resolution = "auto",
   h3Extruded = true,
   selectedH3Index = null,
@@ -1179,115 +1183,145 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                 ? 180
                 : 75;
 
-      list.push(
-        new H3HexagonLayer<H3CellRecord>({
-          id: "uber-h3-hex-grid",
-          data: h3Cells,
-          highPrecision: true,
-          extruded: extrudeH3,
-          wireframe: false,
-          stroked: true,
-          filled: true,
-          coverage: 0.92,
-          elevationScale: 1,
-          getHexagon: (d) => d.h3_index,
-          getFillColor: (d) => {
-            const agebDelta = d.dominant_ageb ? deltas[d.dominant_ageb] : undefined;
-            const alpha = buildingsVisible ? 55 : extrudeH3 ? 148 : 88;
-            if (phase === "scenarios" && scenarioImpactMap) {
-              const feasibility = simulation?.data_constraints?.overall_feasibility;
-              if ((simulation?.carrying_capacity_breach_year || feasibility === "INFEASIBLE") && Number(d.surge_exposed_pct || 0) >= 15) {
-                return [239, 68, 68, Math.max(alpha, 165)];
-              }
-              if (agebDelta) {
-                if (agebDelta.height_multiplier <= 1.001) return [139, 92, 246, alpha];
-                if (agebDelta.height_multiplier >= 1.25) return [16, 185, 129, Math.max(alpha, 155)];
-              }
-              return [14, 165, 233, alpha];
-            }
-            const rawVal =
-              activeMetric === "solar_mw" && agebDelta?.projected_solar_mw
-                ? Number(d.solar_mw || 0) + agebDelta.projected_solar_mw * 0.45
-                : Number(d[activeMetric] ?? 0);
-            const scaledVal = rawVal / cumulativeScale;
-            return interpolateMetricColor(scaledVal, metricMeta, alpha, colorblindSafe);
-          },
-          getLineColor: (d) =>
-            d.h3_index === selectedH3Index
-              ? [0, 122, 255, 255]
-              : theme === "light"
-                ? [71, 85, 105, 125]
-                : [203, 213, 225, 115],
-          getLineWidth: (d) => (d.h3_index === selectedH3Index ? 3 : 1),
-          lineWidthMinPixels: 1,
-          getElevation: (d) => {
-            if (!extrudeH3) return 0;
-            const agebDelta = d.dominant_ageb ? deltas[d.dominant_ageb] : undefined;
-            const simBoost = phase === "scenarios" && agebDelta ? agebDelta.height_multiplier : 1.0;
-            const rawVal =
-              activeMetric === "solar_mw" && phase === "scenarios" && agebDelta?.projected_solar_mw
-                ? Number(d.solar_mw || 0) + agebDelta.projected_solar_mw * 0.45
-                : Number(d[activeMetric] ?? 0);
-            const scaledVal = rawVal / cumulativeScale;
-            const norm = Math.max(0.06, Math.min(1.0, scaledVal / Math.max(1, metricMeta.maxValue)));
-            return norm * elevMultiplier * extrusionScale * simBoost;
-          },
-          pickable: true,
-          autoHighlight: true,
-          highlightColor: [88, 86, 214, 150],
-          updateTriggers: {
-            getFillColor: [activeMetric, buildingsVisible, extrudeH3, colorblindSafe, resolvedH3Res, phase, simulation, scenarioImpactMap],
-            getElevation: [activeMetric, extrusionScale, extrudeH3, resolvedH3Res, phase, simulation],
-            getLineColor: [selectedH3Index, theme],
-            getLineWidth: [selectedH3Index],
-          },
-          onHover: ({ x, y, object }) => {
-            if (!object) return setHoverInfo(null);
-            const agebDelta = phase === "scenarios" && object.dominant_ageb ? deltas[object.dominant_ageb] : undefined;
-            const scenarioLineEn =
-              phase === "scenarios" && agebDelta
-                ? agebDelta.height_multiplier <= 1.001
-                  ? `Scenario ${simulation?.target_year ?? 2050}: Statutory ANP / no vertical growth (×1.0)`
-                  : `Scenario ${simulation?.target_year ?? 2050}: Infill Height ×${agebDelta.height_multiplier.toFixed(2)} · +${agebDelta.projected_solar_mw} MW · Water ${Math.round(agebDelta.water_relief_factor * 100)}%`
-                : null;
-            const scenarioLineEs =
-              phase === "scenarios" && agebDelta
-                ? agebDelta.height_multiplier <= 1.001
-                  ? `Escenario ${simulation?.target_year ?? 2050}: ANP / contención (×1.0)`
-                  : `Escenario ${simulation?.target_year ?? 2050}: Altura ×${agebDelta.height_multiplier.toFixed(2)} · +${agebDelta.projected_solar_mw} MW · Agua ${Math.round(agebDelta.water_relief_factor * 100)}%`
-                : null;
-            setHoverInfo({
-              x,
-              y,
-              title: `Uber H3 Res ${object.resolution} · ${object.h3_index}`,
-              lines: isEn
-                ? [
-                    `${object.city_name} · ${metricMeta.shortLabelEn}: ${object[activeMetric] ?? 0} ${metricMeta.unit}`,
-                    `3D Bldgs: ${object.buildings_count.toLocaleString()} | Solar: ${object.solar_mw} MW | Surge <6m: ${object.surge_exposed_pct}%`,
-                    `Pop 2025: ${object.population_2025.toLocaleString()} | Area: ${object.area_km2} km²`,
-                    ...(scenarioLineEn ? [scenarioLineEn] : []),
-                  ]
-                : [
-                    `${object.city_name} · ${metricMeta.shortLabel}: ${object[activeMetric] ?? 0} ${metricMeta.unit}`,
-                    `Edificios: ${object.buildings_count.toLocaleString()} | Solar: ${object.solar_mw} MW | Marea <6m: ${object.surge_exposed_pct}%`,
-                    `Pob 2025: ${object.population_2025.toLocaleString()} | Área: ${object.area_km2} km²`,
-                    ...(scenarioLineEs ? [scenarioLineEs] : []),
-                  ],
-            });
-          },
-          onClick: ({ coordinate, object }) => {
-            if (!object) return;
-            lastInspectHandledAtRef.current = Date.now();
-            onSelectH3IndexRef.current?.(object.h3_index);
-            const lon = coordinate?.[0] ?? object.lon;
-            const lat = coordinate?.[1] ?? object.lat;
-            const elev = mapRef.current
-              ? queryRealElevationRef.current(mapRef.current, [lon, lat])
+      const clippedCells = h3Cells.filter((c) => Array.isArray(c.clipped_polygon) && c.clipped_polygon.length >= 3);
+      const interiorCells = h3Cells.filter((c) => !c.clipped_polygon || c.clipped_polygon.length < 3);
+
+      const h3GetFillColor = (d: H3CellRecord): [number, number, number, number] => {
+        const agebDelta = d.dominant_ageb ? deltas[d.dominant_ageb] : undefined;
+        const alpha = buildingsVisible ? 55 : extrudeH3 ? 148 : 88;
+        if (phase === "scenarios" && scenarioImpactMap) {
+          const feasibility = simulation?.data_constraints?.overall_feasibility;
+          if ((simulation?.carrying_capacity_breach_year || feasibility === "INFEASIBLE") && Number(d.surge_exposed_pct || 0) >= 15) {
+            return [239, 68, 68, Math.max(alpha, 165)];
+          }
+          if (agebDelta) {
+            if (agebDelta.height_multiplier <= 1.001) return [139, 92, 246, alpha];
+            if (agebDelta.height_multiplier >= 1.25) return [16, 185, 129, Math.max(alpha, 155)];
+          }
+          return [14, 165, 233, alpha];
+        }
+        const rawVal =
+          activeMetric === "solar_mw" && agebDelta?.projected_solar_mw
+            ? Number(d.solar_mw || 0) + agebDelta.projected_solar_mw * 0.45
+            : Number(d[activeMetric] ?? 0);
+        const scaledVal = rawVal / cumulativeScale;
+        return interpolateMetricColor(scaledVal, metricMeta, alpha, colorblindSafe);
+      };
+
+      const h3GetLineColor = (d: H3CellRecord): [number, number, number, number] =>
+        d.h3_index === selectedH3Index
+          ? [0, 122, 255, 255]
+          : theme === "light"
+            ? [71, 85, 105, 125]
+            : [203, 213, 225, 115];
+
+      const h3GetElevation = (d: H3CellRecord): number => {
+        if (!extrudeH3) return 0;
+        const agebDelta = d.dominant_ageb ? deltas[d.dominant_ageb] : undefined;
+        const simBoost = phase === "scenarios" && agebDelta ? agebDelta.height_multiplier : 1.0;
+        const rawVal =
+          activeMetric === "solar_mw" && phase === "scenarios" && agebDelta?.projected_solar_mw
+            ? Number(d.solar_mw || 0) + agebDelta.projected_solar_mw * 0.45
+            : Number(d[activeMetric] ?? 0);
+        const scaledVal = rawVal / cumulativeScale;
+        const norm = Math.max(0.06, Math.min(1.0, scaledVal / Math.max(1, metricMeta.maxValue)));
+        return norm * elevMultiplier * extrusionScale * simBoost;
+      };
+
+      const h3SharedHandlers = {
+        pickable: true,
+        autoHighlight: true,
+        highlightColor: [88, 86, 214, 150] as [number, number, number, number],
+        lineWidthMinPixels: 1,
+        getFillColor: h3GetFillColor,
+        getLineColor: h3GetLineColor,
+        getLineWidth: (d: H3CellRecord) => (d.h3_index === selectedH3Index ? 3 : 1),
+        getElevation: h3GetElevation,
+        updateTriggers: {
+          getFillColor: [activeMetric, buildingsVisible, extrudeH3, colorblindSafe, resolvedH3Res, phase, simulation, scenarioImpactMap],
+          getElevation: [activeMetric, extrusionScale, extrudeH3, resolvedH3Res, phase, simulation],
+          getLineColor: [selectedH3Index, theme],
+          getLineWidth: [selectedH3Index],
+        },
+        onHover: ({ x, y, object }: { x: number; y: number; object?: H3CellRecord | null }) => {
+          if (!object) return setHoverInfo(null);
+          const agebDelta = phase === "scenarios" && object.dominant_ageb ? deltas[object.dominant_ageb] : undefined;
+          const scenarioLineEn =
+            phase === "scenarios" && agebDelta
+              ? agebDelta.height_multiplier <= 1.001
+                ? `Scenario ${simulation?.target_year ?? 2050}: Statutory ANP / no vertical growth (×1.0)`
+                : `Scenario ${simulation?.target_year ?? 2050}: Infill Height ×${agebDelta.height_multiplier.toFixed(2)} · +${agebDelta.projected_solar_mw} MW · Water ${Math.round(agebDelta.water_relief_factor * 100)}%`
               : null;
-            onInspectLocationRef.current(lon, lat, null, object.dominant_ageb || null, elev);
-          },
-        }),
-      );
+          const scenarioLineEs =
+            phase === "scenarios" && agebDelta
+              ? agebDelta.height_multiplier <= 1.001
+                ? `Escenario ${simulation?.target_year ?? 2050}: ANP / contención (×1.0)`
+                : `Escenario ${simulation?.target_year ?? 2050}: Altura ×${agebDelta.height_multiplier.toFixed(2)} · +${agebDelta.projected_solar_mw} MW · Agua ${Math.round(agebDelta.water_relief_factor * 100)}%`
+              : null;
+          setHoverInfo({
+            x,
+            y,
+            title: `Uber H3 Res ${object.resolution} · ${object.h3_index}`,
+            lines: isEn
+              ? [
+                  `${object.city_name} · ${metricMeta.shortLabelEn}: ${object[activeMetric] ?? 0} ${metricMeta.unit}`,
+                  `3D Bldgs: ${object.buildings_count.toLocaleString()} | Solar: ${object.solar_mw} MW | Surge <6m: ${object.surge_exposed_pct}%`,
+                  `Pop 2025: ${object.population_2025.toLocaleString()} | Area: ${object.area_km2} km²`,
+                  ...(scenarioLineEn ? [scenarioLineEn] : []),
+                ]
+              : [
+                  `${object.city_name} · ${metricMeta.shortLabel}: ${object[activeMetric] ?? 0} ${metricMeta.unit}`,
+                  `Edificios: ${object.buildings_count.toLocaleString()} | Solar: ${object.solar_mw} MW | Marea <6m: ${object.surge_exposed_pct}%`,
+                  `Pob 2025: ${object.population_2025.toLocaleString()} | Área: ${object.area_km2} km²`,
+                  ...(scenarioLineEs ? [scenarioLineEs] : []),
+                ],
+          });
+        },
+        onClick: ({ coordinate, object }: { coordinate?: number[]; object?: H3CellRecord | null }) => {
+          if (!object) return;
+          lastInspectHandledAtRef.current = Date.now();
+          onSelectH3IndexRef.current?.(object.h3_index);
+          const lon = coordinate?.[0] ?? object.lon;
+          const lat = coordinate?.[1] ?? object.lat;
+          const elev = mapRef.current
+            ? queryRealElevationRef.current(mapRef.current, [lon, lat])
+            : null;
+          onInspectLocationRef.current(lon, lat, null, object.dominant_ageb || null, elev);
+        },
+      };
+
+      if (interiorCells.length > 0) {
+        list.push(
+          new H3HexagonLayer<H3CellRecord>({
+            id: "uber-h3-hex-grid",
+            data: interiorCells,
+            highPrecision: true,
+            extruded: extrudeH3,
+            wireframe: false,
+            stroked: true,
+            filled: true,
+            coverage: 0.92,
+            elevationScale: 1,
+            getHexagon: (d) => d.h3_index,
+            ...h3SharedHandlers,
+          }),
+        );
+      }
+      if (clippedCells.length > 0) {
+        list.push(
+          new PolygonLayer<H3CellRecord>({
+            id: "uber-h3-hex-grid-clipped",
+            data: clippedCells,
+            extruded: extrudeH3,
+            wireframe: false,
+            stroked: true,
+            filled: true,
+            elevationScale: 1,
+            getPolygon: (d) => d.clipped_polygon as [number, number][],
+            ...h3SharedHandlers,
+          }),
+        );
+      }
     }
 
     // 6. City Science AGEBs (1,155)
@@ -2458,6 +2492,29 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       );
     }
 
+    // 17b. 5-Second Fly-to-3D-Polygon Target Highlight (U-09)
+    if (highlightedAgebId && geoCache.agebs) {
+      const targetFeats = (geoCache.agebs.features || []).filter(
+        (f) => f.properties?.cvegeo_ageb === highlightedAgebId,
+      );
+      if (targetFeats.length > 0) {
+        list.push(
+          new GeoJsonLayer({
+            id: "ageb-fly-highlight-layer",
+            data: { type: "FeatureCollection", features: targetFeats },
+            stroked: true,
+            filled: true,
+            getFillColor: [10, 132, 255, 105],
+            getLineColor: [255, 214, 10, 255],
+            getLineWidth: 4,
+            lineWidthMinPixels: 3,
+            lineWidthUnits: "pixels",
+            pickable: false,
+          }),
+        );
+      }
+    }
+
     // 18. Glowing Click-to-Inspect Location Selection Ring
     if (selectedPoint) {
       list.push(
@@ -2514,6 +2571,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     onInspectLocation,
     phase,
     selectedAgebId,
+    highlightedAgebId,
     selectedH3Index,
     simulation,
     scenarioImpactMap,
@@ -2853,13 +2911,13 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                 <span className="hidden md:inline-block h-3 w-px bg-[var(--hig-divider)] shrink-0" />
                 <span className="hidden md:inline-flex items-center gap-1 font-mono-num text-[var(--hig-cyan)] shrink-0">
                   <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  {terrain3dEnabled && terrainExaggeration > 0 && layers.buildings3d
+                    {terrain3dEnabled && terrainExaggeration > 0 && layers.buildings3d
                     ? loadingBuildings
                       ? isEn ? "Loading 3D..." : "Cargando 3D..."
-                      : `${fmtNumber(buildings.length, language)} ${isEn ? "3D bldgs" : "edif. 3D"}`
+                      : `${fmtNumber(buildings.length, language)} / ${fmtNumber(scopeTotalBuildings, language)} ${isEn ? "visible (render cap)" : "visibles (tope de render)"}`
                     : tilesLoadedCount > 0
                       ? `${tilesLoadedCount} .glb tiles`
-                      : `${fmtNumber(buildings.length, language)} 3D`}
+                      : `${fmtNumber(buildings.length, language)} / ${fmtNumber(scopeTotalBuildings, language)}`}
                 </span>
               </>
             )}

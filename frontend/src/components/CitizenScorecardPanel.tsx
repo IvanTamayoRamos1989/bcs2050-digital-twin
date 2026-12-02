@@ -141,8 +141,8 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
             {isEn ? "Citizen Mode · Plain Language" : "Modo Ciudadano · Lenguaje Claro"}
           </p>
           <h2 className="truncate text-[16px] font-semibold tracking-tight text-[var(--hig-ink)]">
-            {inspection?.ageb?.cvegeo_ageb
-              ? `${isEn ? "Selected Neighborhood" : "Tu Zona"} · ${zoneName}`
+            {inspection
+              ? `${isEn ? "Selected Neighborhood" : "Zona Seleccionada"} · ${zoneName}`
               : zoneName}
           </h2>
         </div>
@@ -172,17 +172,17 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
               {isEn ? "Neighborhood Quality Score" : "Bienestar Urbano de tu Zona"}
             </span>
             <span className="font-mono-num rounded-full bg-[#30D158]/20 px-2.5 py-0.5 text-[12px] font-semibold text-[var(--hig-green)]">
-              {Math.round(csi)} / 100
+              {Math.round(csi)} / 100 · {isEn ? "MODELED" : "MODELADO"}
             </span>
           </div>
           <p className="text-[11px] leading-relaxed text-[var(--hig-ink-2)]">
             {inspection
               ? isEn
-                ? "Showing aggregated neighborhood data around the point you clicked on the 3D map."
-                : "Mostrando indicadores ciudadanos de la zona que seleccionaste en el mapa 3D."
+                ? `Showing aggregated neighborhood data around the point you clicked (${zoneName}).`
+                : `Mostrando indicadores ciudadanos de la zona seleccionada en el mapa 3D (${zoneName}).`
               : isEn
-                ? "Click any street or building on the 3D map to inspect water, shade, flood safety, and walking access."
-                : "Haz clic en cualquier calle o edificio del mapa 3D para ver agua, sombra, seguridad ante lluvias y servicios a pie."}
+                ? `Click any street or building on the 3D map (${zoneName}) to inspect water, shade, flood safety, and walking access.`
+                : `Haz clic en el mapa 3D (${zoneName}) para inspeccionar agua, sombra, seguridad ante lluvias y servicios a pie.`}
           </p>
         </div>
 
@@ -199,18 +199,34 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
               <span>{isEn ? "1. Water Reliability" : "1. Agua en tu Colonia"}</span>
             </h3>
             <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${waterGrade.cls}`}>
-              {isEn ? waterGrade.labelEn : waterGrade.labelEs}
+              {isEn ? waterGrade.labelEn : waterGrade.labelEs} · {isEn ? "OFFICIAL" : "OFICIAL"}
             </span>
           </div>
           <p className="text-[11px] leading-snug text-[var(--hig-ink-2)]">
             {tandeoSchedule
               ? isEn
-                ? `OOMSAPAS rationing schedule in sector: ${tandeoSchedule}.`
-                : `Sector con calendario OOMSAPAS registrado: ${tandeoSchedule}.`
-              : isEn
-                ? "22 of 39 aquifers in BCS have no surplus availability; purple-line reuse and leak repairs protect household supply."
-                : "22 de 39 acuíferos en BCS no tienen disponibilidad libre; el reúso en parques (línea morada) y control de fugas protegen el tandeo."}
+                ? `OOMSAPAS rationing schedule in sector: ${tandeoSchedule} [OFFICIAL].`
+                : `Sector con calendario OOMSAPAS registrado: ${tandeoSchedule} [OFICIAL].`
+              : aquiferDma !== null
+                ? isEn
+                  ? `Official CONAGUA 2023 aquifer DMA balance: ${aquiferDma >= 0 ? "+" : ""}${aquiferDma.toFixed(2)} hm³/yr [OFFICIAL].`
+                  : `Balance oficial CONAGUA 2023 del acuífero (DMA): ${aquiferDma >= 0 ? "+" : ""}${aquiferDma.toFixed(2)} hm³/año [OFICIAL].`
+                : isEn
+                  ? "21 of 40 aquifers in BCS are in overdraft [OFFICIAL]; purple-line reuse protects supply."
+                  : "21 de 40 acuíferos en BCS están en déficit [OFICIAL]; la línea morada protege el suministro."}
           </p>
+          {mun && (
+            <p className="text-[10px] text-[var(--hig-ink-3)]">
+              {isEn ? "Mapped CONABIO Mangrove Buffer:" : "Manglar mapeado (CONABIO):"}{" "}
+              <span className="font-mono-num font-semibold text-[var(--hig-ink-2)]">
+                {mun.mangrove_buffer_ha != null && mun.mangrove_buffer_ha > 0
+                  ? `${mun.mangrove_buffer_ha.toLocaleString()} ha (${isEn ? "OFFICIAL" : "OFICIAL"})`
+                  : isEn
+                    ? "No data (no mangrove polygon in layer)"
+                    : "Sin dato (sin polígono en capa cargada)"}
+              </span>
+            </p>
+          )}
         </section>
 
         {/* 2. Heat & Flood Safety */}

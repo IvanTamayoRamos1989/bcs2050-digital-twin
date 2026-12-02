@@ -18,6 +18,7 @@ import type {
   OgcPhysicsJobStatus,
   OgcPhysicsProcessId,
   OverviewResponse,
+  ParamsCatalogResponse,
   ParticipationResponse,
   RecommendationsResponse,
   ScenarioOptimizeResponse,
@@ -154,7 +155,7 @@ export const TwinAPI = {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-    return filename;
+    return { filename, bytes: blob.size };
   },
   compareScenarios: (scopeId: string) =>
     apiFetch<Record<string, unknown>>(`/api/twin/scenarios/compare/${encodeURIComponent(scopeId)}`),
@@ -173,6 +174,134 @@ export const TwinAPI = {
     }),
   chat: (payload: { query: string; scope_id: string; scenario_name: string; language?: "es" | "en" }) =>
     apiFetch<ChatResponse>("/api/twin/chat", { method: "POST", body: JSON.stringify(payload) }),
+  streamChat: async (
+    payload: { query: string; scope_id: string; scenario_name: string; language?: "es" | "en" },
+    callbacks: {
+      onStatus?: (step: string, label: string) => void;
+      onLayerAction?: (mapAction: ChatResponse["map_action"]) => void;
+      onDelta?: (chunk: string, accumulated: string) => void;
+      onDone?: (result: ChatResponse) => void;
+    },
+    signal?: AbortSignal,
+  ): Promise<ChatResponse> => {
+    const res = await fetch(`${BASE}/api/twin/chat/stream`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok || !res.body) {
+      const txt = await res.text().catch(() => "");
+      throw new Error(`API ${res.status}: ${txt}`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let accText = "";
+    let finalRes: ChatResponse | null = null;
+
+    const handleLine = (line: string) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      try {
+        const evt = JSON.parse(trimmed) as {
+          type?: string;
+          step?: string;
+          label?: string;
+          map_action?: ChatResponse["map_action"];
+          text?: string;
+          payload?: ChatResponse;
+        };
+        if (evt.type === "status" && evt.label) {
+          callbacks.onStatus?.(evt.step || "working", evt.label);
+        } else if (evt.type === "layer_action") {
+          callbacks.onLayerAction?.(evt.map_action || null);
+        } else if (evt.type === "delta" && typeof evt.text === "string") {
+          accText += evt.text;
+          callbacks.onDelta?.(evt.text, accText);
+        } else if (evt.type === "done" && evt.payload) {
+          finalRes = evt.payload;
+          callbacks.onDone?.(evt.payload);
+        }
+      } catch {
+        // Ignore partial chunk JSON until newline
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const ln of lines) handleLine(ln);
+    }
+    if (buffer.trim()) handleLine(buffer);
+    if (!finalRes) {
+      throw new Error("Stream ended without final payload");
+    }
+    return finalRes;
+  },
+  getParameters: (language: "es" | "en" = "es") =>
+    apiFetch<ParamsCatalogResponse>(`/api/twin/parameters?language=${language}`),
+  getStoredPlannerToken: (): string => {
+    try {
+      return window.sessionStorage.getItem("bcs2050_planner_token") || "";
+    } catch {
+      return "";
+    }
+  },
+  setStoredPlannerToken: (token: string) => {
+    try {
+      if (token.trim()) {
+        window.sessionStorage.setItem("bcs2050_planner_token", token.trim());
+      } else {
+        window.sessionStorage.removeItem("bcs2050_planner_token");
+      }
+    } catch {
+      // Ignore storage failures in sandboxed browsers
+    }
+  },
+  downloadProtectedExport: async (
+    kind: "dxf" | "obj3d" | "bim-package" | "unreal-manifest",
+    opts: { corridor?: string; bbox?: [number, number, number, number] | null; label?: string },
+    tokenOverride?: string,
+  ): Promise<{ filename: string; bytes: number }> => {
+    const url = TwinAPI.buildExportUrl(kind, opts);
+    const token = (tokenOverride ?? TwinAPI.getStoredPlannerToken()).trim();
+    const headers: Record<string, string> = {};
+    if (token) headers["X-BCS-Planner-Token"] = token;
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const err = (await res.json()) as { detail?: string };
+        if (err.detail) detail = `${res.status}: ${err.detail}`;
+      } catch {
+        // Ignore parse error
+      }
+      throw new Error(detail);
+    }
+    const blob = await res.blob();
+    const extMap: Record<typeof kind, string> = {
+      dxf: "dxf",
+      obj3d: "obj",
+      "bim-package": "json",
+      "unreal-manifest": "json",
+    };
+    const disp = res.headers.get("Content-Disposition") || "";
+    const match = /filename="?([^";]+)"?/i.exec(disp);
+    const filename = match?.[1] || `bcs2050_${opts.corridor || "export"}_${kind}.${extMap[kind]}`;
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+    return { filename, bytes: blob.size };
+  },
   getArchitecture: (language: "es" | "en" = "es") =>
     apiFetch<ArchitectureResponse>(`/api/twin/architecture?language=${language}`),
   getClientConfig: () => apiFetch<ClientConfigResponse>("/api/twin/client-config"),
@@ -235,12 +364,16 @@ export const TwinAPI = {
       "/FROST-Server/v1.1/Things?$expand=Locations,Datastreams($expand=Observations($top=1))",
     ),
   getTours: () => apiFetch<{ tours: AerialTour[]; corridors: Record<string, CorridorPreset> }>("/api/twin/tours"),
-  executeOgcProcessAsync: (processId: OgcPhysicsProcessId, inputs: Record<string, unknown>) =>
-    apiFetch<OgcPhysicsJobStatus>(`/ogc/processes/${processId}/execution`, {
+  executeOgcProcessAsync: (processId: OgcPhysicsProcessId, inputs: Record<string, unknown>) => {
+    const token = TwinAPI.getStoredPlannerToken();
+    const headers: Record<string, string> = { Prefer: "respond-async" };
+    if (token) headers["X-BCS-Planner-Token"] = token;
+    return apiFetch<OgcPhysicsJobStatus>(`/ogc/processes/${processId}/execution`, {
       method: "POST",
-      headers: { Prefer: "respond-async" },
+      headers,
       body: JSON.stringify({ inputs, mode: "async" }),
-    }),
+    });
+  },
   getOgcJobStatus: (jobId: string) => apiFetch<OgcPhysicsJobStatus>(`/ogc/jobs/${encodeURIComponent(jobId)}`),
   getOgcJobResults: (jobId: string) => apiFetch<OgcPhysicsJobResult>(`/ogc/jobs/${encodeURIComponent(jobId)}/results`),
   buildExportUrl: (

@@ -9,6 +9,12 @@ import unicodedata
 from typing import Any
 
 from backend.config import get_3dtiles_tileset_url, get_runtime_capabilities, use_bigquery
+from backend.params_bcs2050 import (
+    SIBCS_MIN_RESERVE_MARGIN_PCT,
+    SIBCS_SUBSTATION_ALERT_RATIO,
+    desal_lps_to_capex_mdp,
+    desal_lps_to_mw,
+)
 from backend.scenario_lab import (
     clamp_levers_to_data_limits,
     compute_scope_data_limits,
@@ -68,14 +74,30 @@ SCENARIO_LABELS: dict[str, dict[str, str]] = {
 }
 
 
-def _translate_breach_warning(raw: str, lang: str) -> str:
+def _translate_breach_warning(raw: str, lang: str, sub_sat_ratio: float | None = None) -> str:
+    sat_note_es = (
+        f" · regla activada: saturación local de subestación {sub_sat_ratio * 100:.0f}% "
+        f"(> {SIBCS_SUBSTATION_ALERT_RATIO * 100:.0f}% umbral CENACE; mínimo reserva sistema ≥ {SIBCS_MIN_RESERVE_MARGIN_PCT:.0f}%)"
+        if sub_sat_ratio is not None and sub_sat_ratio >= SIBCS_SUBSTATION_ALERT_RATIO
+        else ""
+    )
+    sat_note_en = (
+        f" · rule triggered: local substation load {sub_sat_ratio * 100:.0f}% "
+        f"(> {SIBCS_SUBSTATION_ALERT_RATIO * 100:.0f}% CENACE alert limit; system reserve floor ≥ {SIBCS_MIN_RESERVE_MARGIN_PCT:.0f}%)"
+        if sub_sat_ratio is not None and sub_sat_ratio >= SIBCS_SUBSTATION_ALERT_RATIO
+        else ""
+    )
     if lang != "en":
+        if "SIBCS" in raw and sat_note_es and "subestación" not in raw.lower():
+            return f"{raw}{sat_note_es}"
         return raw
     out = raw.replace("Sobrepaso de capacidad de carga", "Carrying capacity threshold exceeded")
     out = out.replace("WATER_METABOLISM", "Water Metabolism")
     out = out.replace("ENERGY_SIBCS_NEXUS", "SIBCS Power Grid")
     out = out.replace("LAND_TENURE_ANP", "Protected Land & ANP")
     out = out.replace("CLIMATE_COASTAL_SURGE", "Coastal Storm Surge")
+    if "SIBCS" in out and sat_note_en and "substation" not in out.lower():
+        out = f"{out}{sat_note_en}"
     return out
 
 
@@ -189,7 +211,6 @@ def run_twin_simulation(
         custom_levers_used=needs_custom,
         language=lang,
     )
-    yr_point = next((t for t in traj if t["year"] == target_year), traj[-1])
     progress = max(0.0, min(1.0, (target_year - 2025) / 25.0))
 
     # Compute spatial 3D height multipliers & solar deployment per AGEB for live 3D extrusion
@@ -223,6 +244,18 @@ def run_twin_simulation(
             "water_relief_factor": round(reuse_share * progress, 3),
         }
 
+    traj = [
+        {
+            **pt,
+            "deployed_rooftop_solar_mw": round(
+                total_solar_potential_mw * solar_share * max(0.0, min(1.0, (float(pt["year"]) - 2025.0) / 25.0)),
+                1,
+            ),
+        }
+        for pt in traj
+    ]
+
+    yr_point = next((t for t in traj if t["year"] == target_year), traj[-1])
     deployed_solar_mw = round(total_solar_potential_mw * solar_share * progress, 1)
 
     data_constraints = evaluate_data_constraints(
@@ -250,21 +283,33 @@ def run_twin_simulation(
         bau_yr = bau_sim["active_year_snapshot"]
         bau_2050 = bau_sim["trajectory"][-1]
         cur_2050 = traj[-1]
-        data_constraints["bau_delta_2050"] = {
+        scen_aq = round(float(yr_point["aquifer_effective_balance_hm3_yr"]), 2)
+        bau_aq = round(float(bau_yr["aquifer_effective_balance_hm3_yr"]), 2)
+        active_delta_pack = {
+            "year": int(yr_point["year"]),
             "sdi_delta": round(float(yr_point["sdi_score_100"]) - float(bau_yr["sdi_score_100"]), 1),
-            "aquifer_delta_hm3": round(
-                float(yr_point["aquifer_effective_balance_hm3_yr"]) - float(bau_yr["aquifer_effective_balance_hm3_yr"]),
-                2,
-            ),
+            "scenario_sdi": round(float(yr_point["sdi_score_100"]), 1),
+            "bau_sdi": round(float(bau_yr["sdi_score_100"]), 1),
+            "aquifer_delta_hm3": round(scen_aq - bau_aq, 2),
+            "scenario_aquifer_hm3_yr": scen_aq,
+            "bau_aquifer_hm3_yr": bau_aq,
             "sibcs_margin_delta_pct": round(
                 float(yr_point["sibcs_reserve_margin_pct"]) - float(bau_yr["sibcs_reserve_margin_pct"]),
                 1,
             ),
+            "scenario_sibcs_pct": round(float(yr_point["sibcs_reserve_margin_pct"]), 1),
+            "bau_sibcs_pct": round(float(bau_yr["sibcs_reserve_margin_pct"]), 1),
             "sprawl_avoided_ha": round(
                 float(bau_2050["cumulative_new_sprawl_ha"]) - float(cur_2050["cumulative_new_sprawl_ha"]),
                 1,
             ),
+            "sprawl_avoided_active_year_ha": round(
+                float(bau_yr["cumulative_new_sprawl_ha"]) - float(yr_point["cumulative_new_sprawl_ha"]),
+                1,
+            ),
         }
+        data_constraints["bau_delta_2050"] = active_delta_pack
+        data_constraints["bau_delta_active_year"] = active_delta_pack
 
     active_pb = data_constraints.get("active_playbook")
     if active_pb:
@@ -289,6 +334,7 @@ def run_twin_simulation(
             }
         )
 
+    sub_sat_ratio = float((limits_pack.get("data_envelope") or {}).get("substation_saturation_ratio") or 0.85)
     result = {
         "scope_id": sim["scope_id"],
         "scope_name": sim["scope_name"],
@@ -300,7 +346,7 @@ def run_twin_simulation(
         "sdi_score_2031": sim["sdi_score_2031"],
         "sdi_score_2050": sim["sdi_score_2050"],
         "carrying_capacity_breach_year": sim["carrying_capacity_breach_year"],
-        "breach_warnings": [_translate_breach_warning(w, lang) for w in sim["breach_warnings"]],
+        "breach_warnings": [_translate_breach_warning(w, lang, sub_sat_ratio=sub_sat_ratio) for w in sim["breach_warnings"]],
         "trajectory": traj,
         "active_year_snapshot": {
             **yr_point,
@@ -385,9 +431,11 @@ def compute_goal_gap(
     # Estimate ~240 l/hab/day -> ~0.000088 hm3/yr per person; PTAR reuse + desal closes deficit
     water_gap_hm3_yr = round(max(4.0, projected_new_people_2050 * 0.00009), 2)
     recommended_desal_lps = round(max(120.0, min(650.0, water_gap_hm3_yr * 14.0)), 0)
+    recommended_desal_mw = desal_lps_to_mw(recommended_desal_lps)
+    desal_capex_mdp = desal_lps_to_capex_mdp(recommended_desal_lps)
     target_solar_mw = round(solar_pot_mw * (target_rooftop_solar_pct / 100.0), 1)
 
-    capex_water_mdp = round(recommended_desal_lps * 2.45 + target_ptar_reuse_pct * 9.5, 1)
+    capex_water_mdp = round(desal_capex_mdp + target_ptar_reuse_pct * 9.5, 1)
     capex_solar_mdp = round(target_solar_mw * 18.5 * 0.25, 1)  # municipal + PPP co-investment leverage
     capex_suds_mdp = round(max(180.0, surge_bldgs * 0.065 * (target_suds_coverage_pct / 80.0)), 1)
     capex_15m_mdp = round(max(220.0, max(0.0, target_city15_score - current_15m) * 48.0), 1)
@@ -503,6 +551,9 @@ def compute_goal_gap(
         "infill_absorption_coverage_pct": infill_cov_p50,
         "target_solar_mw": target_solar_mw,
         "recommended_desal_lps": recommended_desal_lps,
+        "recommended_desal_mw": recommended_desal_mw,
+        "desal_capex_mdp": desal_capex_mdp,
+        "params_version": "params_bcs2050_v1",
         "estimated_capex_mdp_mxn": total_capex_mdp,
         "capex_breakdown_mdp": {
             "water_desal_reuse": capex_water_mdp,

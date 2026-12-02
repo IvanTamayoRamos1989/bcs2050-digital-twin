@@ -12,6 +12,15 @@ import json
 from typing import Any
 
 from backend.config import use_bigquery
+from backend.params_bcs2050 import (
+    DESAL_CAPEX_MDP_PER_LPS,
+    DESAL_ENERGY_KWH_PER_M3,
+    SIBCS_MIN_RESERVE_MARGIN_PCT,
+    SIBCS_SUBSTATION_ALERT_RATIO,
+    desal_lps_to_capex_mdp,
+    desal_lps_to_mw,
+    homes_to_water_demand_hm3_yr,
+)
 from backend.spatial_store import load_layer_geojson, load_summary
 from ontology_engine.analyzer import load_territory_ontology_profile
 from ontology_engine.scenario_simulator import CANONICAL_SCENARIOS, HORIZON_YEARS, ScenarioLevers, simulate_scenario
@@ -27,8 +36,8 @@ _BENCHMARK_INDEX: dict[str, Any] = {
     if getattr(p, "benchmark_id", None)
 }
 
-_SWRO_MW_PER_LPS = (0.031536 * 1_000_000.0 * 3.8) / 8760.0 / 1000.0  # ~0.01368 MW/lps
-_SWRO_MDP_PER_LPS = 2.45
+_SWRO_MW_PER_LPS = desal_lps_to_mw(1.0)  # Canonical ~0.01368 MW/lps from 3.8 kWh/m³
+_SWRO_MDP_PER_LPS = DESAL_CAPEX_MDP_PER_LPS  # Canonical 5.20 MDP/lps (SHCP-CEPEP)
 
 
 def filter_agebs_for_scope(scope_id: str) -> list[dict[str, Any]]:
@@ -528,6 +537,30 @@ def compute_scope_data_limits(scope_id: str, language: str = "es") -> dict[str, 
         },
     }
 
+    water_headroom_hm3_yr = round(
+        max(
+            0.5,
+            desal_data_max * 0.031536
+            + max(0.0, (reuse_data_max - reuse_base) / 100.0) * 18.0
+            + max(0.0, aq_dma * 0.35),
+        ),
+        2,
+    )
+    per_home_hm3 = max(1e-6, homes_to_water_demand_hm3_yr(1000) / 1000.0)
+    water_bounded_homes = int(water_headroom_hm3_yr / per_home_hm3)
+    feasible_infill_homes = min(infill_cap_homes, max(0, water_bounded_homes))
+    feasible_solar_mw = round(solar_pot_mw * (solar_data_max / 100.0), 1)
+    feasible_potential = {
+        "technical_infill_homes": infill_cap_homes,
+        "feasible_infill_homes": feasible_infill_homes,
+        "water_headroom_hm3_yr": water_headroom_hm3_yr,
+        "water_limiting_citation": "CONAGUA DOF 2023 + OOMSAPAS PTAR/SWRO cap",
+        "technical_solar_mw": round(solar_pot_mw, 1),
+        "feasible_solar_mw": feasible_solar_mw,
+        "grid_hosting_cap_pct": solar_data_max,
+        "grid_limiting_citation": f"CENACE SIBCS hosting {solar_data_max:.0f}% (substation sat. {sub_sat * 100:.0f}%)",
+    }
+
     return {
         "scope_id": scope_id,
         "scope_name": scope_name,
@@ -548,7 +581,10 @@ def compute_scope_data_limits(scope_id: str, language: str = "es") -> dict[str, 
             "anp_core_veto_count": anp_core_count,
             "ipcc_slr_2050_ssp585_m": round(slr_2050_m, 4),
             "runoff_network_km": round(runoff_km, 1),
+            "demography_source": "INEGI Censo 2020 + EIC 2025 / Calibrado CONAPO",
+            "feasible_potential": feasible_potential,
         },
+        "feasible_potential": feasible_potential,
         "lever_bounds": lever_bounds,
     }
 
@@ -631,13 +667,19 @@ def evaluate_data_constraints(
         else:
             cum_capex_mdp += annual_base_mdp * max(1, y - prev_y) * (1.0 + boost)
         prev_y = y
-    extra_swro_capex_mdp = float(applied_levers.get("desalination_added_lps") or 0.0) * _SWRO_MDP_PER_LPS
+    extra_swro_capex_mdp = desal_lps_to_capex_mdp(float(applied_levers.get("desalination_added_lps") or 0.0))
     scenario_capex_25yr_mdp = round(cum_capex_mdp * 0.72 + extra_swro_capex_mdp, 1)
     fiscal_envelope_25yr_mdp = float(env["fiscal_25yr_envelope_mdp"])
     fiscal_util_pct = round((scenario_capex_25yr_mdp / max(1.0, fiscal_envelope_25yr_mdp)) * 100.0, 1)
 
     water_status = "PASS" if aq_bal >= 0 else ("WARN" if aq_bal >= -12.0 else "BREACH")
-    energy_status = "PASS" if sibcs_pct >= 15.0 else ("WARN" if sibcs_pct >= 12.0 else "BREACH")
+    sub_sat = float(env.get("substation_saturation_ratio") or 0.85)
+    if sibcs_pct < SIBCS_MIN_RESERVE_MARGIN_PCT:
+        energy_status = "BREACH"
+    elif sub_sat >= SIBCS_SUBSTATION_ALERT_RATIO or sibcs_pct < 15.0:
+        energy_status = "WARN"
+    else:
+        energy_status = "PASS"
     infill_ratio = float(applied_levers.get("infill_share_pct") or 18.0) / max(1.0, float(lever_bounds["infill_share_pct"]["data_max"]))
     land_status = "BREACH" if (sprawl_ha > vacant_ha * 2.2 or infill_ratio > 1.02) else ("WARN" if sprawl_ha > vacant_ha * 1.1 else "PASS")
     climate_status = "PASS" if flood_mit >= 65.0 else ("WARN" if flood_mit >= 38.0 else "BREACH")
@@ -663,14 +705,14 @@ def evaluate_data_constraints(
             "status": energy_status,
             "utilization_pct": round(min(140.0, max(15.0, 100.0 - sibcs_pct * 2.2)), 1),
             "metric_summary": (
-                f"{sibcs_pct:.1f}% reserve ({yr_pt['desalination_load_mw']:.1f} MW SWRO)"
+                f"{sibcs_pct:.1f}% system reserve ({yr_pt['desalination_load_mw']:.1f} MW SWRO · sub. {sub_sat * 100:.0f}%)"
                 if lang == "en"
-                else f"{sibcs_pct:.1f}% reserva ({yr_pt['desalination_load_mw']:.1f} MW SWRO)"
+                else f"{sibcs_pct:.1f}% reserva sist. ({yr_pt['desalination_load_mw']:.1f} MW SWRO · subest. {sub_sat * 100:.0f}%)"
             ),
             "limit_summary": (
-                f"CENACE ≥12% min reserve · sub. {env['substation_saturation_ratio'] * 100:.0f}%"
+                f"CENACE ≥{SIBCS_MIN_RESERVE_MARGIN_PCT:.0f}% reserve; local alert >{SIBCS_SUBSTATION_ALERT_RATIO * 100:.0f}% sub. load (now {sub_sat * 100:.0f}%)"
                 if lang == "en"
-                else f"CENACE ≥12% reserva · subest. {env['substation_saturation_ratio'] * 100:.0f}%"
+                else f"CENACE ≥{SIBCS_MIN_RESERVE_MARGIN_PCT:.0f}% reserva; alerta local >{SIBCS_SUBSTATION_ALERT_RATIO * 100:.0f}% subest. (actual {sub_sat * 100:.0f}%)"
             ),
             "source": "CENACE / CFE SIBCS",
         },
@@ -763,6 +805,7 @@ def evaluate_data_constraints(
         "subsystem_checks": subsystem_checks,
         "lever_bounds": lever_bounds,
         "data_envelope": env,
+        "feasible_potential": limits_pack.get("feasible_potential") or env.get("feasible_potential"),
         "scenario_capex_25yr_mdp": scenario_capex_25yr_mdp,
         "fiscal_envelope_25yr_mdp": fiscal_envelope_25yr_mdp,
         "fiscal_utilization_pct": fiscal_util_pct,
@@ -900,24 +943,37 @@ def optimize_feasible_scenarios(
             }
         )
 
-    fiscal_ok = [e for e in evaluated if e["fiscal_utilization_pct"] <= 100.0] or evaluated
+    no_breach = [e for e in evaluated if e["breaches"] == 0] or evaluated
+    fiscal_ok = [e for e in no_breach if e["fiscal_utilization_pct"] <= 98.0] or no_breach
+
+    balanced_pool = [e for e in fiscal_ok if e["fiscal_utilization_pct"] <= 92.0] or fiscal_ok
     balanced_pick = max(
-        fiscal_ok,
-        key=lambda e: (-e["breaches"], e["feasible_score_pct"], e["sdi_score_2050"], e["aquifer_balance_2050_hm3"]),
+        balanced_pool,
+        key=lambda e: (
+            -e["breaches"],
+            round(e["sdi_score_2050"] - 0.12 * max(0.0, e["fiscal_utilization_pct"] - 72.0), 3),
+            e["feasible_score_pct"],
+            e["aquifer_balance_2050_hm3"],
+        ),
     )
 
-    water_pool = [e for e in fiscal_ok if e["sibcs_reserve_2050_pct"] >= 12.0] or fiscal_ok
+    water_pool = [e for e in fiscal_ok if e["sibcs_reserve_2050_pct"] >= SIBCS_MIN_RESERVE_MARGIN_PCT] or fiscal_ok
     water_pick = max(
         water_pool,
-        key=lambda e: (e["aquifer_balance_2050_hm3"], -e["breaches"], e["sdi_score_2050"]),
+        key=lambda e: (-e["breaches"], e["aquifer_balance_2050_hm3"], e["sdi_score_2050"], -e["scenario_capex_25yr_mdp"]),
     )
 
     low_capex_pool = [
         e
-        for e in evaluated
+        for e in no_breach
         if e["scenario_capex_25yr_mdp"] <= balanced_pick["scenario_capex_25yr_mdp"] + 1e-6
-        and e["fiscal_utilization_pct"] <= 85.0
-    ] or [e for e in evaluated if e["scenario_capex_25yr_mdp"] <= balanced_pick["scenario_capex_25yr_mdp"] + 1e-6] or evaluated
+        and e["fiscal_utilization_pct"] <= 78.0
+    ] or [
+        e
+        for e in no_breach
+        if e["scenario_capex_25yr_mdp"] <= balanced_pick["scenario_capex_25yr_mdp"] + 1e-6
+        and e["fiscal_utilization_pct"] <= 88.0
+    ] or fiscal_ok
     low_capex_pick = max(
         low_capex_pool,
         key=lambda e: (-e["breaches"], e["sdi_per_1000_mdp"], -e["scenario_capex_25yr_mdp"], e["sdi_score_2050"]),
@@ -954,16 +1010,34 @@ def optimize_feasible_scenarios(
     ]
 
     pareto_options: list[dict[str, Any]] = []
+    sig_groups: dict[str, list[str]] = {}
     for obj_key, title, badge, summary, pick in pareto_specs:
+        sig = json.dumps(pick["levers"], sort_keys=True)
+        sig_groups.setdefault(sig, []).append(obj_key)
         pareto_options.append(
             {
                 "objective": obj_key,
                 "title": title,
                 "badge": badge,
                 "summary": summary,
+                "_sig": sig,
                 **{k: v for k, v in pick.items() if k != "breaches"},
             }
         )
+
+    title_by_obj = {p["objective"]: p["title"] for p in pareto_options}
+    for opt in pareto_options:
+        peers = [o for o in sig_groups.get(opt.pop("_sig", ""), []) if o != opt["objective"]]
+        opt["converged_with"] = peers
+        if peers:
+            peer_titles = ", ".join(title_by_obj.get(p, p) for p in peers)
+            opt["convergence_note"] = (
+                f"Same optimal solution under data limits as: {peer_titles}"
+                if lang == "en"
+                else f"Misma solución óptima bajo límites de datos que: {peer_titles}"
+            )
+        else:
+            opt["convergence_note"] = None
 
     selected = next((p for p in pareto_options if p["objective"] == obj_norm), pareto_options[0])
     return {

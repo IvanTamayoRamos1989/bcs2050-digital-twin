@@ -9,17 +9,73 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import unicodedata
 from typing import Any
 
 from shapely.geometry import mapping, shape
 
 from backend.h3_engine import get_h3_grid
 from backend.live_feeds import get_live_telemetry_summary
+from backend.params_bcs2050 import (
+    DESAL_CAPEX_MDP_PER_LPS,
+    DESAL_ENERGY_KWH_PER_M3,
+    PERSONS_PER_DWELLING,
+    WATER_DOTACION_L_HAB_DAY,
+    desal_lps_to_capex_mdp,
+    desal_lps_to_mw,
+    homes_to_water_demand_hm3_yr,
+)
 from backend.scenario_lab import get_playbook_spec, optimize_feasible_scenarios
 from backend.simulation_bridge import run_twin_simulation
 from backend.spatial_store import load_layer_geojson
 
 MAX_HIGHLIGHT_BYTES = 320 * 1024
+
+_ES_HINT_WORDS = {
+    "donde", "cual", "cuales", "cuanto", "cuanta", "cuantos", "cuantas", "vivienda", "viviendas",
+    "agua", "energia", "desalacion", "desaladora", "acuifero", "acuiferos", "puede", "pueden",
+    "sumar", "agregar", "muestrame", "muestra", "ver", "que", "como", "deficit", "protegida",
+    "protegidas", "zonas", "zona", "ciudad", "red", "techo", "techos", "para", "sobre", "riesgo",
+    "riesgos", "inundacion", "inundaciones", "resiliencia", "hidrico", "hidrica", "tandeo",
+    "subestacion", "subestaciones", "cuales", "tiene", "tienen", "necesita", "genera", "consumo",
+    "consume", "costo", "inversion", "habitantes", "densidad", "arroyo", "arroyos", "sin", "por",
+}
+
+_EN_HINT_WORDS = {
+    "where", "which", "what", "how", "much", "many", "show", "display", "why", "homes",
+    "housing", "water", "stressed", "stress", "protected", "land", "energy", "power", "grid",
+    "desalination", "aquifer", "aquifers", "can", "add", "with", "without", "for", "the", "are",
+    "about", "risk", "flood", "solar", "rooftop", "deficit", "cost", "investment", "needed",
+    "density", "neighborhood", "substation", "substations", "most", "top", "least", "urban",
+}
+
+
+def detect_query_language(question: str, fallback: str = "es") -> str:
+    """Detect whether the user prompt is in Spanish ('es') or English ('en') (A-01)."""
+    raw = (question or "").strip()
+    fb = "en" if str(fallback).strip().lower().startswith("en") else "es"
+    if not raw:
+        return fb
+
+    has_es_chars = any(ch in raw.lower() for ch in ("á", "é", "í", "ó", "ú", "ñ", "ü", "¿", "¡"))
+    es_score = 3 if has_es_chars else 0
+    en_score = 0
+
+    norm = unicodedata.normalize("NFKD", raw.lower())
+    ascii_low = "".join(ch for ch in norm if not unicodedata.combining(ch))
+    words = re.findall(r"[a-z]+", ascii_low)
+    for w in words:
+        if w in _ES_HINT_WORDS:
+            es_score += 2
+        elif w in _EN_HINT_WORDS:
+            en_score += 2
+
+    if es_score > en_score:
+        return "es"
+    if en_score > es_score:
+        return "en"
+    return fb
 
 GEO_FOCUS_MAP: list[tuple[tuple[str, ...], str, str, dict[str, Any]]] = [
     (
@@ -184,13 +240,14 @@ def resolve_spatial_map_action(
     *,
     query: str,
     scope_id: str = "03",
-    language: str = "en",
+    language: str = "es",
 ) -> dict[str, Any] | None:
     """Resolve an Aino.world-style spatial prompt into executable map layers, highlights & camera."""
     q_low = (query or "").strip().lower()
     if not q_low:
         return None
-    is_en = str(language).strip().lower().startswith("en")
+    detected_lang = detect_query_language(query, fallback=language)
+    is_en = detected_lang == "en"
     muni_code, muni_label, muni_cam = _detect_geo_focus(q_low, scope_id)
 
     # 0. Reset / Clear map filter
@@ -439,6 +496,183 @@ def resolve_spatial_map_action(
             },
         }
 
+    # 1b. Quantitative Infill Housing & Water Demand (A-04, A-05 - evaluated before Water Stress)
+    if any(p in q_low for p in (
+        "infill", "housing", "homes", "vivienda", "viviendas", "zonificación", "zonificacion",
+        "densidad", "cus", "cos", "sumar ", "habitacional"
+    )):
+        agebs = load_layer_geojson("agebs").get("features") or []
+        if muni_code:
+            scoped = [f for f in agebs if str((f.get("properties") or {}).get("municipality_code") or "") == muni_code]
+            if scoped:
+                agebs = scoped
+        eligible = [
+            f
+            for f in agebs
+            if not bool((f.get("properties") or {}).get("in_anp"))
+            and int((f.get("properties") or {}).get("infill_homes_potential") or 0) > 0
+        ]
+        if not eligible:
+            eligible = agebs
+        ranked = sorted(eligible, key=lambda f: -float((f.get("properties") or {}).get("infill_homes_potential") or 0.0))[:30]
+
+        m_homes = re.search(r"(\d[\d,\.]{2,})\s*(?:viviendas?|homes?|dwellings?|casas?)", q_low)
+        requested_homes = 10_000
+        if m_homes:
+            digits = re.sub(r"[^\d]", "", m_homes.group(1))
+            if digits.isdigit() and int(digits) >= 50:
+                requested_homes = int(digits)
+        water_demand_hm3 = homes_to_water_demand_hm3_yr(requested_homes)
+        eq_swro_lps = round(water_demand_hm3 / 0.031536, 1)
+        eq_swro_mw = desal_lps_to_mw(eq_swro_lps)
+        eq_swro_capex_mdp = desal_lps_to_capex_mdp(eq_swro_lps)
+
+        tagged = []
+        top_items = []
+        total_infill = 0
+        for f in ranked:
+            p = f.get("properties") or {}
+            inf = int(p.get("infill_homes_potential") or 0)
+            total_infill += inf
+            c15 = p.get("city15_score")
+            detail = (
+                f"Infill Potential: +{inf:,} homes · 15-Min Score: {c15} [MODELED]"
+                if is_en
+                else f"Potencial Infill: +{inf:,} viv · 15-Min: {c15} [MODELADO]"
+            )
+            tagged.append(
+                _tag_feat(
+                    f,
+                    fill=[16, 185, 129, 170],
+                    line=[255, 255, 255, 235],
+                    title=f"AGEB {p.get('cvegeo_ageb')} · {p.get('municipality_name')}",
+                    detail=detail,
+                )
+            )
+            top_items.append(
+                {
+                    "ageb": p.get("cvegeo_ageb"),
+                    "municipality": p.get("municipality_name"),
+                    "infill_homes": inf,
+                    "city15_score": c15,
+                    "water_demand_hm3_yr": homes_to_water_demand_hm3_yr(inf),
+                }
+            )
+        cam = muni_cam or _compute_camera_from_features(tagged, DEFAULT_STATE_CAM)
+        return {
+            "intent": "infill_housing",
+            "title": "Priority 2050 Infill Housing Capacity" if is_en else "Capacidad Prioritaria de Vivienda Infill 2050",
+            "subtitle": (
+                f"Top {len(tagged)} AGEBs (+{total_infill:,} homes) · +{requested_homes:,} demand = {water_demand_hm3:.2f} hm³/yr"
+                if is_en
+                else f"Top {len(tagged)} AGEBs (+{total_infill:,} viv.) · {requested_homes:,} viv. = {water_demand_hm3:.2f} hm³/año"
+            ),
+            "matched_count": len(tagged),
+            "layers_to_enable": ["agebs", "buildings3d", "zoning"],
+            "layers_to_disable": ["aquifers", "tandeo", "waterNetworkLc", "anps", "poer", "hazardAtlas", "powerGrid"],
+            "active_challenge": "housing_land",
+            "active_metric": "infill_homes_potential",
+            "fly_to": cam,
+            "legend": [
+                {"label": "Top Infill Potential AGEBs" if is_en else "AGEBs Alto Potencial Infill", "color": "#10B981"},
+                {"label": "PMDU Zoning Envelopes (CUS/COS)" if is_en else "Zonificación PMDU (CUS/COS)", "color": "#FF9F0A"},
+            ],
+            "highlight_geojson": _fit_geojson_size(tagged),
+            "analysis_context": {
+                "requested_homes": requested_homes,
+                "water_demand_hm3_yr": water_demand_hm3,
+                "dotacion_l_hab_day": WATER_DOTACION_L_HAB_DAY,
+                "persons_per_dwelling": PERSONS_PER_DWELLING,
+                "equivalent_swro_lps": eq_swro_lps,
+                "equivalent_swro_mw": eq_swro_mw,
+                "equivalent_swro_capex_mdp": eq_swro_capex_mdp,
+                "top_infill_agebs": top_items[:10],
+                "combined_top30_infill_homes": total_infill,
+            },
+        }
+
+    # 1c. SIBCS Grid, Substations, Desalination Energy & Solar PV (A-03, A-05)
+    if (
+        any(
+            p in q_low
+            for p in (
+                "solar", "photovoltaic", "rooftop pv", "renewable", "power grid", "substation",
+                "sibcs", "energía", "energia", "eléctric", "electric", "subestación", "subestacion",
+                "megawatt", "kwh", "desaladora", "desalacion", "desalación", "desalination",
+            )
+        )
+        or re.search(r"\b\d+(?:\.\d+)?\s*(?:l\/s|lps|mw)\b", q_low)
+    ) and not any(w in q_low for w in ("water stress", "estres hidrico", "estrés hídrico", "tandeo", "aquifer", "acuifero", "acuífero")):
+        agebs = load_layer_geojson("agebs").get("features") or []
+        if muni_code:
+            scoped = [f for f in agebs if str((f.get("properties") or {}).get("municipality_code") or "") == muni_code]
+            if scoped:
+                agebs = scoped
+        ranked = sorted(agebs, key=lambda f: -float((f.get("properties") or {}).get("solar_mw") or 0.0))[:30]
+
+        swro_match = re.search(r"(\d+(?:\.\d+)?)\s*(?:l\/s|lps|litros\s*por\s*segundo)", q_low)
+        swro_lps = float(swro_match.group(1)) if swro_match else None
+        swro_metrics = (
+            {
+                "swro_lps": swro_lps,
+                "swro_mw": desal_lps_to_mw(swro_lps),
+                "swro_capex_mdp": desal_lps_to_capex_mdp(swro_lps),
+                "desal_energy_kwh_per_m3": DESAL_ENERGY_KWH_PER_M3,
+                "desal_capex_mdp_per_lps": DESAL_CAPEX_MDP_PER_LPS,
+            }
+            if swro_lps is not None
+            else None
+        )
+
+        tagged = []
+        top_items = []
+        total_mw = 0.0
+        for f in ranked:
+            p = f.get("properties") or {}
+            mw = float(p.get("solar_mw") or 0.0)
+            total_mw += mw
+            tagged.append(
+                _tag_feat(
+                    f,
+                    fill=[245, 158, 11, 175],
+                    line=[254, 240, 138, 240],
+                    title=f"AGEB {p.get('cvegeo_ageb')} · {p.get('municipality_name')}",
+                    detail=f"Solar PV: {mw:.2f} MW · 3D Bldgs: {int(p.get('buildings_3d_count') or 0):,}",
+                )
+            )
+            top_items.append({"ageb": p.get("cvegeo_ageb"), "municipality": p.get("municipality_name"), "solar_mw": round(mw, 2)})
+        cam = muni_cam or _compute_camera_from_features(tagged, DEFAULT_STATE_CAM)
+        subtitle_str = (
+            f"SWRO {swro_lps:.0f} l/s = {swro_metrics['swro_mw']:.2f} MW · {swro_metrics['swro_capex_mdp']:,.1f} MDP"
+            if swro_metrics
+            else (
+                f"SIBCS grid & top {len(tagged)} AGEBs ({total_mw:.1f} MW peak potential)"
+                if is_en
+                else f"Red SIBCS y top {len(tagged)} AGEBs ({total_mw:.1f} MW potencial en techos)"
+            )
+        )
+        return {
+            "intent": "energy_sibcs",
+            "title": "SIBCS Power Grid, Substations & Solar" if is_en else "Red Eléctrica SIBCS, Subestaciones y Solar",
+            "subtitle": subtitle_str,
+            "matched_count": len(tagged),
+            "layers_to_enable": ["powerGrid", "agebs", "plannedProjects", "buildings3d"],
+            "layers_to_disable": ["aquifers", "tandeo", "waterNetworkLc", "anps", "poer", "hazardAtlas"],
+            "active_challenge": "water_energy_climate",
+            "active_metric": "solar_mw",
+            "fly_to": cam,
+            "legend": [
+                {"label": "SIBCS Transmission & Substations" if is_en else "Red y Subestaciones SIBCS", "color": "#FACC15"},
+                {"label": "High Rooftop Solar AGEBs (MW)" if is_en else "AGEBs Alto Potencial Solar (MW)", "color": "#F59E0B"},
+            ],
+            "highlight_geojson": _fit_geojson_size(tagged),
+            "analysis_context": {
+                "top_solar_agebs": top_items[:8],
+                "combined_top30_mw": round(total_mw, 1),
+                "swro_metrics": swro_metrics,
+            },
+        }
+
     # 2. Water-Stressed Areas / Aquifer Deficit / Tandeo / Rationing
     if any(p in q_low for p in (
         "water stress", "water stressed", "water deficit", "aquifer", "tandeo", "rationing",
@@ -470,10 +704,14 @@ def resolve_spatial_map_action(
         return {
             "intent": "water_stress",
             "title": "Water-Stressed Aquifers & Rationing" if is_en else "Zonas con Estrés Hídrico (CONAGUA)",
-            "subtitle": f"{len(stressed)}/40 no-surplus aquifers · Tandeo + Purple-Line active",
+            "subtitle": (
+                f"{len(stressed)}/40 no-surplus aquifers · Tandeo + Purple-Line active"
+                if is_en
+                else f"{len(stressed)}/40 acuíferos sin disponibilidad · Tandeo y Línea Morada"
+            ),
             "matched_count": len(stressed),
             "layers_to_enable": ["aquifers", "tandeo", "waterNetworkLc"],
-            "layers_to_disable": ["anps", "poer", "hazardAtlas", "landTenure"],
+            "layers_to_disable": ["anps", "poer", "hazardAtlas", "landTenure", "powerGrid"],
             "active_challenge": "water_energy_climate",
             "active_metric": "carrying_resilience_score",
             "fly_to": cam,

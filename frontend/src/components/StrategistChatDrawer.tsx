@@ -193,7 +193,9 @@ export const StrategistChatDrawer: React.FC<Props> = ({
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [expandedSources, setExpandedSources] = useState<Record<number, boolean>>({});
+  const [statusLabel, setStatusLabel] = useState<string>("");
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
   const [messages, setMessages] = useState<ChatMsg[]>([
     {
       role: "assistant",
@@ -233,24 +235,56 @@ export const StrategistChatDrawer: React.FC<Props> = ({
   const sendQuery = async (q: string) => {
     const trimmed = q.trim();
     if (!trimmed || loading) return;
-    setMessages((prev) => [...prev, { role: "user", text: trimmed }]);
+    streamAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    streamAbortRef.current = ctrl;
+
+    setMessages((prev) => [
+      ...prev,
+      { role: "user", text: trimmed },
+      { role: "assistant", text: "" },
+    ]);
     setInput("");
     setLoading(true);
+    setStatusLabel(
+      isEn ? "Detecting query language & intent…" : "Detectando idioma e intención territorial…",
+    );
+
     try {
-      const res = await TwinAPI.chat({
-        query: trimmed,
-        scope_id: scopeId,
-        scenario_name: scenarioName,
-        language,
-      });
+      const res = await TwinAPI.streamChat(
+        {
+          query: trimmed,
+          scope_id: scopeId,
+          scenario_name: scenarioName,
+          language,
+        },
+        {
+          onStatus: (_step, label) => setStatusLabel(label),
+          onLayerAction: (ma) => {
+            if (ma) onApplyMapAction?.(ma);
+          },
+          onDelta: (_chunk, accumulated) => {
+            setMessages((prev) => {
+              const next = [...prev];
+              const lastIdx = next.length - 1;
+              if (lastIdx >= 0 && next[lastIdx].role === "assistant") {
+                next[lastIdx] = { ...next[lastIdx], text: accumulated };
+              }
+              return next;
+            });
+          },
+        },
+        ctrl.signal,
+      );
       if (res.map_action) {
         onApplyMapAction?.(res.map_action);
       } else if (res.fly_to) {
         onFlyTo(res.fly_to);
       }
-      setMessages((prev) => [
-        ...prev,
-        {
+      setMessages((prev) => {
+        const next = [...prev];
+        const lastIdx = next.length - 1;
+        const finalMsg: ChatMsg = {
           role: "assistant",
           text: res.answer_markdown,
           flyTo: res.fly_to,
@@ -259,18 +293,33 @@ export const StrategistChatDrawer: React.FC<Props> = ({
           engineMode: res.engine_mode,
           citations: res.citations,
           uncertaintyNote: res.uncertainty_note,
-        },
-      ]);
+        };
+        if (lastIdx >= 0 && next[lastIdx].role === "assistant") {
+          next[lastIdx] = finalMsg;
+        } else {
+          next.push(finalMsg);
+        }
+        return next;
+      });
     } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
+      if ((err as { name?: string })?.name === "AbortError") return;
+      setMessages((prev) => {
+        const next = [...prev];
+        const lastIdx = next.length - 1;
+        const errMsg: ChatMsg = {
           role: "assistant",
           text: `${isEn ? "Error querying territorial engine" : "Error al consultar motor territorial"}: ${(err as Error).message}`,
-        },
-      ]);
+        };
+        if (lastIdx >= 0 && next[lastIdx].role === "assistant" && !next[lastIdx].text) {
+          next[lastIdx] = errMsg;
+        } else {
+          next.push(errMsg);
+        }
+        return next;
+      });
     } finally {
       setLoading(false);
+      setStatusLabel("");
     }
   };
 
@@ -454,9 +503,10 @@ export const StrategistChatDrawer: React.FC<Props> = ({
         ))}
         {loading && (
           <p className="px-2 text-[11px] font-medium text-[var(--hig-cyan)] animate-pulse">
-            {isEn
-              ? "Querying Vertex AI Gemini + BigQuery Spatial Engine..."
-              : "Consultando Vertex AI Gemini + Motor Espacial BigQuery..."}
+            {statusLabel ||
+              (isEn
+                ? "Querying Vertex AI Gemini + BigQuery Spatial Engine..."
+                : "Consultando Vertex AI Gemini + Motor Espacial BigQuery...")}
           </p>
         )}
       </div>

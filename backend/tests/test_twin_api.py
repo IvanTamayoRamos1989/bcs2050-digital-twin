@@ -120,21 +120,28 @@ def test_simulation_goal_gap_recommendations_and_chat() -> None:
     assert "weather" in live.json() and "aircraft" in live.json() and "marine" in live.json()
 
 
-def test_cad_bim_exporters_and_aerial_tours() -> None:
+def test_cad_bim_exporters_and_aerial_tours(monkeypatch: pytest.MonkeyPatch) -> None:
     tours_resp = client.get("/api/twin/tours")
     assert tours_resp.status_code == 200
     tdata = tours_resp.json()
     assert any(t["id"] == "el_tezal" for t in tdata["tours"])
     assert "el_tezal" in tdata["corridors"]
 
-    dxf_resp = client.get("/api/twin/export/dxf", params={"corridor": "el_tezal"})
+    # G-08: Anonymous Tier-2 export requests fail closed with HTTP 401 by default
+    anon_dxf = client.get("/api/twin/export/dxf", params={"corridor": "el_tezal"})
+    assert anon_dxf.status_code == 401
+
+    monkeypatch.setenv("BCS2050_PLANNER_API_TOKENS", "test-export-token")
+    hdrs = {"X-BCS-Planner-Token": "test-export-token"}
+
+    dxf_resp = client.get("/api/twin/export/dxf", params={"corridor": "el_tezal"}, headers=hdrs)
     assert dxf_resp.status_code == 200
     dxf_text = dxf_resp.content.decode("utf-8", errors="ignore")
     assert len(dxf_resp.content) > 10_000
     assert "BCS_BUILDINGS_3D" in dxf_text
     assert "LWPOLYLINE" in dxf_text
 
-    obj_resp = client.get("/api/twin/export/obj3d", params={"corridor": "el_tezal"})
+    obj_resp = client.get("/api/twin/export/obj3d", params={"corridor": "el_tezal"}, headers=hdrs)
     assert obj_resp.status_code == 200
     obj_text = obj_resp.text
     assert "EPSG:32612" in obj_text
@@ -142,13 +149,13 @@ def test_cad_bim_exporters_and_aerial_tours() -> None:
     assert "\nv " in obj_text
     assert "\nf " in obj_text
 
-    bim_resp = client.get("/api/twin/export/bim-package", params={"corridor": "el_tezal"})
+    bim_resp = client.get("/api/twin/export/bim-package", params={"corridor": "el_tezal"}, headers=hdrs)
     assert bim_resp.status_code == 200
     bdata = bim_resp.json()
     assert bdata["iso_19650"]["crs"] == "EPSG:32612"
     assert len(bdata["revit_massing_elements"]) > 0
 
-    ue_resp = client.get("/api/twin/export/unreal-manifest", params={"corridor": "el_tezal"})
+    ue_resp = client.get("/api/twin/export/unreal-manifest", params={"corridor": "el_tezal"}, headers=hdrs)
     assert ue_resp.status_code == 200
     assert "CesiumGeoreference" in ue_resp.json()
 
@@ -179,18 +186,25 @@ def test_security_cors_headers_rate_limit_and_optional_rbac(monkeypatch: pytest.
 
         # 2. Sliding-window heavy-endpoint rate limit (429 + Retry-After + CORS header preserved)
         monkeypatch.setenv("BCS2050_HEAVY_RPM", "3")
+        monkeypatch.setenv("BCS2050_PLANNER_API_TOKENS", "test-secret-token")
         RATE_LIMITER.reset()
         for idx in range(3):
             r = client.get(
                 "/api/twin/export/unreal-manifest",
                 params={"corridor": "el_tezal"},
-                headers={"Origin": "https://panel.bcs2050.com"},
+                headers={
+                    "Origin": "https://panel.bcs2050.com",
+                    "X-BCS-Planner-Token": "test-secret-token",
+                },
             )
             assert r.status_code == 200, f"request {idx + 1} failed unexpectedly: {r.text}"
         blocked = client.get(
             "/api/twin/export/unreal-manifest",
             params={"corridor": "el_tezal"},
-            headers={"Origin": "https://panel.bcs2050.com"},
+            headers={
+                "Origin": "https://panel.bcs2050.com",
+                "X-BCS-Planner-Token": "test-secret-token",
+            },
         )
         assert blocked.status_code == 429
         assert "retry-after" in blocked.headers

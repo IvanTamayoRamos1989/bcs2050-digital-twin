@@ -148,7 +148,7 @@ def get_rate_limits() -> tuple[int, int]:
 
 
 def require_auth_for_exports() -> bool:
-    return os.environ.get("BCS2050_REQUIRE_AUTH_FOR_EXPORTS", "false").strip().lower() in {"1", "true", "yes"}
+    return os.environ.get("BCS2050_REQUIRE_AUTH_FOR_EXPORTS", "true").strip().lower() in {"1", "true", "yes"}
 
 
 def get_planner_api_tokens() -> set[str]:

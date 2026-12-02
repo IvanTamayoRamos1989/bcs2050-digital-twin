@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -37,7 +37,8 @@ from backend.metadata_catalog import (
     build_iso19115_metadata_catalog,
 )
 from backend.ogc_api import router as ogc_router
-from backend.ai_strategist import answer_strategist_chat_grounded
+from backend.ai_strategist import answer_strategist_chat_grounded, stream_strategist_chat_grounded
+from backend.params_bcs2050 import get_params_catalog
 from backend.h3_engine import export_h3_grid, get_h3_cell_detail, get_h3_grid, warmup_h3_hierarchy_async
 from backend.participation import (
     create_citizen_pin,
@@ -440,6 +441,28 @@ def twin_chat(req: ChatRequest) -> dict[str, Any]:
         scenario_name=req.scenario_name,
         language=req.language,
     )
+
+
+@app.post("/api/twin/chat/stream")
+def twin_chat_stream(req: ChatRequest) -> StreamingResponse:
+    gen = stream_strategist_chat_grounded(
+        query=req.query,
+        scope_id=req.scope_id,
+        scenario_name=req.scenario_name,
+        language=req.language,
+    )
+    return StreamingResponse(
+        gen,
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/twin/parameters")
+def twin_parameters(
+    language: str = Query(default="es", pattern="^(es|en)$"),
+) -> dict[str, Any]:
+    return get_params_catalog(language=language)
 
 
 @app.get("/api/twin/architecture")

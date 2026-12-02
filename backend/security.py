@@ -27,6 +27,10 @@ HEAVY_PATH_PREFIXES: tuple[str, ...] = (
 )
 
 PROTECTED_EXPORT_PREFIX = "/api/twin/export/"
+PROTECTED_TIER2_PATHS: tuple[str, ...] = (
+    "/api/twin/export/",
+    "/ogc/processes/water_network_wntr/execution",
+)
 EXEMPT_PATHS: tuple[str, ...] = ("/api/twin/health",)
 WINDOW_SECONDS = 60.0
 
@@ -121,8 +125,8 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
             resp = await call_next(request)
             return _apply_security_headers(resp)
 
-        # Optional Planner RBAC for compute/data exports and moderation endpoints
-        requires_export_auth = path.startswith(PROTECTED_EXPORT_PREFIX) and require_auth_for_exports()
+        # Tier-2 Planner RBAC for DXF/BIM/WNTR compute/data exports and moderation endpoints
+        requires_export_auth = any(path.startswith(p) for p in PROTECTED_TIER2_PATHS) and require_auth_for_exports()
         requires_moderation_auth = bool(get_planner_api_tokens()) and (
             (path.startswith("/api/twin/participation/") and path.endswith("/moderate"))
             or (
@@ -137,7 +141,10 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
                 err = JSONResponse(
                     status_code=401,
                     content={
-                        "detail": "Authentication required for protected municipal/moderation endpoints (missing or invalid Bearer / X-BCS-Planner-Token)."
+                        "detail": (
+                            "Tier-2 RBAC authentication required (SEPUIMM / IMPLAN / technical team): "
+                            "provide valid Authorization Bearer or X-BCS-Planner-Token header."
+                        )
                     },
                 )
                 return _apply_security_headers(err)

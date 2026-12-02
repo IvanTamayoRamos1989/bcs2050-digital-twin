@@ -12,6 +12,9 @@ from collections import Counter, OrderedDict
 from typing import Any
 
 import h3
+from shapely.geometry import Point, Polygon, shape
+from shapely.ops import unary_union
+from shapely.prepared import prep
 
 from backend.spatial_store import get_active_sqlite_path, load_layer_geojson
 
@@ -24,7 +27,29 @@ DEFAULT_RES9_BBOX = (-110.38, 22.85, -109.65, 24.20)  # Los Cabos + La Paz urban
 _CACHE_LOCK = threading.Lock()
 _HIERARCHY_CACHE: dict[str, dict[int, dict[str, dict[str, Any]]]] = {}
 _RES9_LRU: OrderedDict[tuple[float, float, float, float, str | None, int], list[dict[str, Any]]] = OrderedDict()
+_LAND_MASK_CACHE: tuple[Any, Any] | None = None
 _MAX_RES9_CACHE = 24
+
+
+def _get_bcs_land_mask() -> tuple[Any, Any] | None:
+    """Return cached (land_union, prepared_land) from official INEGI municipal land polygons."""
+    global _LAND_MASK_CACHE
+    with _CACHE_LOCK:
+        if _LAND_MASK_CACHE is not None:
+            return _LAND_MASK_CACHE
+    try:
+        muns = load_layer_geojson("municipalities").get("features") or []
+        geoms = [shape(f["geometry"]).simplify(0.0003, preserve_topology=True) for f in muns if f.get("geometry")]
+        if not geoms:
+            return None
+        land_union = unary_union(geoms)
+        prepared = prep(land_union)
+        with _CACHE_LOCK:
+            _LAND_MASK_CACHE = (land_union, prepared)
+            return _LAND_MASK_CACHE
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to build INEGI coastline mask: %s", exc)
+        return None
 
 
 def _empty_acc() -> dict[str, Any]:
@@ -94,10 +119,52 @@ def _load_ageb_props_map() -> dict[str, dict[str, Any]]:
     return out
 
 
-def _finalize_cell(h3_index: str, res: int, acc: dict[str, Any], ageb_map: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _finalize_cell(
+    h3_index: str,
+    res: int,
+    acc: dict[str, Any],
+    ageb_map: dict[str, dict[str, Any]],
+    land_mask: tuple[Any, Any] | None = None,
+) -> dict[str, Any] | None:
     lat, lon = h3.cell_to_latlng(h3_index)
     area_km2 = float(h3.cell_area(h3_index, unit="km^2"))
     b_cnt = int(acc["buildings_count"])
+    clipped_polygon: list[list[float]] | None = None
+
+    if land_mask is not None:
+        land_union, prep_land = land_mask
+        boundary = h3.cell_to_boundary(h3_index)
+        cell_coords = [(float(blon), float(blat)) for blat, blon in boundary]
+        cell_poly = Polygon(cell_coords)
+        if not prep_land.contains(cell_poly):
+            if not prep_land.intersects(cell_poly):
+                if b_cnt == 0:
+                    return None
+            else:
+                clipped = cell_poly.intersection(land_union)
+                if clipped.is_empty:
+                    if b_cnt == 0:
+                        return None
+                else:
+                    land_frac = max(0.02, min(1.0, clipped.area / max(cell_poly.area, 1e-12)))
+                    if land_frac < 0.05 and b_cnt == 0:
+                        return None
+                    # Pick largest land polygon ring and ensure centroid sits strictly on land
+                    polys = (
+                        [clipped]
+                        if clipped.geom_type == "Polygon"
+                        else [g for g in getattr(clipped, "geoms", []) if g.geom_type == "Polygon" and not g.is_empty]
+                    )
+                    if polys:
+                        largest = max(polys, key=lambda g: g.area)
+                        clipped_polygon = [[round(float(x), 6), round(float(y), 6)] for x, y in largest.exterior.coords]
+                        area_km2 = max(0.001, area_km2 * land_frac)
+                        if not prep_land.contains(Point(lon, lat)):
+                            rep = largest.representative_point()
+                            lon, lat = float(rep.x), float(rep.y)
+                    elif b_cnt == 0:
+                        return None
+
     wt = max(acc["kpi_weight"], 1.0)
     dom_mun = acc["mun_counts"].most_common(1)[0][0] if acc["mun_counts"] else "03"
     dom_city = acc["city_counts"].most_common(1)[0][0] if acc["city_counts"] else ""
@@ -145,6 +212,7 @@ def _finalize_cell(h3_index: str, res: int, acc: dict[str, Any], ageb_map: dict[
         "carrying_resilience_score": round(acc["w_car"] / wt, 1),
         "density_hab_ha_2025": round(acc["w_dens"] / wt, 1),
         "irs_score_2025_eic_calibrated": round(acc["w_irs"] / wt, 2),
+        **({"clipped_polygon": clipped_polygon} if clipped_polygon is not None else {}),
     }
 
 
@@ -306,11 +374,15 @@ def _ensure_hierarchy_loaded() -> dict[int, dict[str, dict[str, Any]]]:
             _merge_acc(p_acc, acc)
         buckets_by_res[res] = parent_buckets
 
+    land_mask = _get_bcs_land_mask()
     finalized: dict[int, dict[str, dict[str, Any]]] = {}
     for res, b_dict in buckets_by_res.items():
-        finalized[res] = {
-            cid: _finalize_cell(cid, res, acc, ageb_map) for cid, acc in b_dict.items()
-        }
+        res_out: dict[str, dict[str, Any]] = {}
+        for cid, acc in b_dict.items():
+            c_obj = _finalize_cell(cid, res, acc, ageb_map, land_mask=land_mask)
+            if c_obj is not None:
+                res_out[cid] = c_obj
+        finalized[res] = res_out
 
     with _CACHE_LOCK:
         _HIERARCHY_CACHE.clear()
@@ -366,8 +438,9 @@ def _query_res9_cells(
         con.close()
 
     ageb_map = _load_ageb_props_map()
+    land_mask = _get_bcs_land_mask()
     buckets_9 = _build_res_buckets_from_rows(9, rows, ageb_map, seed_empty_agebs=False)
-    cells = [_finalize_cell(cid, 9, acc, ageb_map) for cid, acc in buckets_9.items()]
+    cells = [c for cid, acc in buckets_9.items() if (c := _finalize_cell(cid, 9, acc, ageb_map, land_mask=land_mask)) is not None]
     cells.sort(key=lambda c: (c["buildings_count"], c["solar_mw"]), reverse=True)
     trimmed = cells[:limit]
 

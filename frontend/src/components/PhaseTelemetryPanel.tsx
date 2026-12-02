@@ -118,6 +118,8 @@ interface Props {
   simulation: SimulationResponse | null;
   simLoading?: boolean;
   recommendations: RecommendationsResponse | null;
+  onClearActiveScenario?: () => void;
+  onFlyToAgebHighlight?: (agebCvegeo: string, cam: CameraPreset) => void;
   physicsOverlay?: ActivePhysicsOverlay | null;
   physicsJobStatus?: OgcPhysicsJobStatus | null;
   onRunPhysicsProcess?: (processId: OgcPhysicsProcessId) => void;
@@ -208,6 +210,8 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
   simulation,
   simLoading = false,
   recommendations,
+  onClearActiveScenario,
+  onFlyToAgebHighlight,
   physicsOverlay,
   physicsJobStatus,
   onRunPhysicsProcess,
@@ -218,6 +222,8 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const [scenarioTab, setScenarioTab] = useState<"best_practices" | "canonical">("best_practices");
   const [showAdvancedLevers, setShowAdvancedLevers] = useState<boolean>(false);
+  const [confirmLoadLeversOpen, setConfirmLoadLeversOpen] = useState<boolean>(false);
+  const [confirmExportOpen, setConfirmExportOpen] = useState<boolean>(false);
 
   useEffect(() => {
     if (inspection && phase === "diagnostics") {
@@ -381,39 +387,59 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
       </div>
 
       <div ref={scrollBodyRef} className="twin-scroll hig-scroll-fade overflow-y-auto p-3.5 space-y-3.5">
-        {/* PHASE 1: DIAGNOSTICS */}
-        {phase === "diagnostics" && (
-          <>
-            {/* Live Aircraft / Marine Vessel Dossier */}
-            {trackedTarget && (
-              <div className="hig-content-group rounded-2xl p-3.5 ring-1 ring-[#F59E0B]/40 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-[#D97706]">
-                    {trackedTarget.mode === "air"
-                      ? isEn ? "Live Aircraft Telemetry (ADS-B)" : "Vuelo en Vivo (ADS-B)"
-                      : isEn ? "Live Vessel Telemetry (AIS)" : "Buque en Vivo (AIS)"}
-                  </span>
-                  {onClearTrackedTarget && (
-                    <button
-                      type="button"
-                      onClick={onClearTrackedTarget}
-                      className="rounded-full bg-[var(--hig-pill-bg)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)] cursor-pointer"
-                    >
-                      {isEn ? "Close" : "Cerrar"}
-                    </button>
-                  )}
-                </div>
-                <p className="font-mono-num text-[12px] font-semibold text-[var(--hig-ink)]">{trackedTarget.label}</p>
-                <p className="text-[11px] text-[var(--hig-ink-2)]">{trackedTarget.detail}</p>
-                <p className="font-mono-num text-[10px] text-[var(--hig-ink-3)]">
-                  {trackedTarget.lon.toFixed(4)}, {trackedTarget.lat.toFixed(4)}
-                  {trackedTarget.elevM != null ? ` · ${fmtNumber(trackedTarget.elevM, language)} m` : ""}
-                </p>
-              </div>
+        {/* Persistent Active Scenario Chip across tabs & map clicks (U-03) */}
+        {(activePlaybookId || Object.keys(customLevers).length > 0 || scenarioName !== "BAU_TENDENCIAL") && (
+          <div className="flex items-center justify-between gap-2 rounded-2xl bg-[#30D158]/12 px-3 py-2 ring-1 ring-[#30D158]/30 text-[10.5px]">
+            <div className="min-w-0">
+              <span className="font-semibold text-[var(--hig-green)]">
+                {isEn ? "Active Scenario:" : "Escenario Activo:"}
+              </span>{" "}
+              <span className="font-medium text-[var(--hig-ink)] truncate">
+                {simulation?.scenario_meta?.title || scenarioName} · {targetYear}
+              </span>
+            </div>
+            {onClearActiveScenario && (
+              <button
+                type="button"
+                onClick={onClearActiveScenario}
+                className="rounded-full bg-[var(--hig-pill-bg)] hover:bg-[#FF453A]/15 px-2.5 py-0.5 text-[10px] font-semibold text-[var(--hig-ink-2)] hover:text-[var(--hig-red)] shrink-0 cursor-pointer"
+              >
+                {isEn ? "Remove" : "Quitar"}
+              </button>
             )}
+          </div>
+        )}
 
-            {/* Deep Click-to-Inspect Territorial Dossier (Pinned at Top When Selected!) */}
-            {inspection ? (
+        {/* Live Aircraft / Marine Vessel Dossier (non-destructive across phases) */}
+        {trackedTarget && (
+          <div className="hig-content-group rounded-2xl p-3.5 ring-1 ring-[#F59E0B]/40 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#D97706]">
+                {trackedTarget.mode === "air"
+                  ? isEn ? "Live Aircraft Telemetry (ADS-B)" : "Vuelo en Vivo (ADS-B)"
+                  : isEn ? "Live Vessel Telemetry (AIS)" : "Buque en Vivo (AIS)"}
+              </span>
+              {onClearTrackedTarget && (
+                <button
+                  type="button"
+                  onClick={onClearTrackedTarget}
+                  className="rounded-full bg-[var(--hig-pill-bg)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)] cursor-pointer"
+                >
+                  {isEn ? "Close" : "Cerrar"}
+                </button>
+              )}
+            </div>
+            <p className="font-mono-num text-[12px] font-semibold text-[var(--hig-ink)]">{trackedTarget.label}</p>
+            <p className="text-[11px] text-[var(--hig-ink-2)]">{trackedTarget.detail}</p>
+            <p className="font-mono-num text-[10px] text-[var(--hig-ink-3)]">
+              {trackedTarget.lon.toFixed(4)}, {trackedTarget.lat.toFixed(4)}
+              {trackedTarget.elevM != null ? ` · ${fmtNumber(trackedTarget.elevM, language)} m` : ""}
+            </p>
+          </div>
+        )}
+
+        {/* Deep Click-to-Inspect Territorial Dossier (shown non-destructively in any tab, U-03) */}
+        {inspection && (
               <div className="hig-content-group rounded-2xl p-3.5 ring-1 ring-[var(--hig-accent)]/40 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 font-mono-num text-[11px] font-semibold text-[var(--hig-cyan)]">
@@ -470,9 +496,18 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     </div>
                     <p className="text-[10.5px] text-[var(--hig-ink-2)]">
                       {isEn ? "2025 Pop" : "Pob 2025"}: {fmtNumber(Number(inspection.ageb.pobtot_2025_eic_calibrated || 0), language)}{" "}
-                      {isEn ? "res" : "hab"} · Infill: +{fmtNumber(Number(inspection.ageb.infill_homes_potential || 0), language)}{" "}
-                      {isEn ? "homes" : "viv"} · Solar: {fmtNumber(Number(inspection.ageb.solar_mw || 0), language, 1)} MW
+                      {isEn ? "res" : "hab"} [{isEn ? "OFFICIAL" : "OFICIAL"}] · Infill: +{fmtNumber(Number(inspection.ageb.infill_homes_potential || 0), language)}{" "}
+                      {isEn ? "homes" : "viv"} [{isEn ? "MODELED" : "MODELADO"}] · Solar: {fmtNumber(Number(inspection.ageb.solar_mw || 0), language, 1)} MW
                     </p>
+                    {Boolean(inspection.ageb.infill_note || inspection.ageb.infill_formula) && (
+                      <p className="text-[9.5px] text-[var(--hig-ink-3)] leading-snug">
+                        {inspection.ageb.infill_note
+                          ? `${String(inspection.ageb.infill_note)} · `
+                          : ""}
+                        {String(inspection.ageb.infill_formula || "")}
+                        {inspection.ageb.infill_source ? ` · ${String(inspection.ageb.infill_source)}` : ""}
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -578,7 +613,12 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   )}
                 </div>
               </div>
-            ) : (
+            )}
+
+        {/* PHASE 1: DIAGNOSTICS */}
+        {phase === "diagnostics" && (
+          <>
+            {!inspection && (
               <div className="rounded-2xl border border-dashed border-[var(--hig-border)] px-3.5 py-2.5 text-center text-[10.5px] text-[var(--hig-ink-3)] leading-snug">
                 {isEn
                   ? "Click any 3D building, AGEB, flight, or vessel on the map to inspect its territorial dossier."
@@ -588,18 +628,31 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
 
             <div className="grid grid-cols-2 gap-2.5">
               <div className="hig-content-group rounded-2xl p-3">
-                <p className="text-[10.5px] font-medium text-[var(--hig-ink-2)]">
-                  {isEn ? "City Science Index" : "Índice City Science"}
-                </p>
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-[10.5px] font-medium text-[var(--hig-ink-2)]">
+                    {isEn ? "City Science Index" : "Índice City Science"}
+                  </p>
+                  <span className="rounded-full bg-[#FF9F0A]/15 px-1.5 py-0.5 text-[8.5px] font-semibold text-[var(--hig-amber)]">
+                    {isEn ? "MODELED" : "MODELADO"}
+                  </span>
+                </div>
                 <p className="font-mono-num mt-1 text-[22px] font-semibold tracking-tight text-[var(--hig-green)]">
                   {activeStats.csi}
                   <span className="text-[11px] font-normal text-[var(--hig-ink-3)]"> / 100</span>
                 </p>
+                <p className="mt-0.5 text-[9px] text-[var(--hig-ink-3)] leading-tight">
+                  {isEn ? "2025 baseline morphology · Scenarios use SDI-100" : "Morfología base 2025 · Escenarios usan SDI-100"}
+                </p>
               </div>
               <div className="hig-content-group rounded-2xl p-3">
-                <p className="text-[10.5px] font-medium text-[var(--hig-ink-2)]">
-                  {isEn ? "15-Minute City" : "Ciudad 15-Minutos"}
-                </p>
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-[10.5px] font-medium text-[var(--hig-ink-2)]">
+                    {isEn ? "15-Minute City" : "Ciudad 15-Minutos"}
+                  </p>
+                  <span className="rounded-full bg-[#FF9F0A]/15 px-1.5 py-0.5 text-[8.5px] font-semibold text-[var(--hig-amber)]">
+                    {isEn ? "MODELED" : "MODELADO"}
+                  </span>
+                </div>
                 <p className="font-mono-num mt-1 text-[22px] font-semibold tracking-tight text-[var(--hig-accent)]">
                   {activeStats.c15}
                   <span className="text-[11px] font-normal text-[var(--hig-ink-3)]"> pts</span>
@@ -610,13 +663,14 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   {isEn ? "3D Buildings · Pop." : "Edificios 3D · Pob."}
                 </p>
                 <p className="font-mono-num mt-1 text-[15px] font-semibold tracking-tight text-[var(--hig-ink)]">
-                  {fmtNumber(activeStats.buildings, language)}
+                  {fmtNumber(activeStats.buildings, language)}{" "}
+                  <span className="text-[9px] font-semibold text-[var(--hig-cyan)]">[{isEn ? "OFFICIAL" : "OFICIAL"}]</span>
                 </p>
                 <p className="font-mono-num mt-0.5 text-[10px] text-[var(--hig-green)]">
-                  {fmtNumber(activeStats.popOfficial2020, language)} INEGI 2020
+                  {fmtNumber(activeStats.popOfficial2020, language)} INEGI 2020 [{isEn ? "OFFICIAL" : "OFICIAL"}]
                 </p>
                 <p className="font-mono-num text-[10px] text-[var(--hig-cyan)]">
-                  {fmtNumber(activeStats.pop, language)} {isEn ? "2025 Proj." : "Proy. 2025"}
+                  {fmtNumber(activeStats.pop, language)} {isEn ? "2025 Proj. (EIC/CONAPO)" : "Proy. 2025 (EIC/CONAPO)"}
                 </p>
               </div>
               <div className="hig-content-group rounded-2xl p-3">
@@ -627,8 +681,18 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   +{fmtNumber(activeStats.infill, language)} {isEn ? "homes" : "viv"}
                 </p>
                 <p className="font-mono-num mt-0.5 text-[10px] text-[var(--hig-ink-2)]">
-                  Solar: {fmtNumber(activeStats.solarMw, language, 1)} MW
+                  Solar: {fmtNumber(activeStats.solarMw, language, 1)} MW [{isEn ? "MODELED" : "MODELADO"}]
                 </p>
+                {mun && (
+                  <p className="font-mono-num mt-0.5 text-[9px] text-[var(--hig-ink-3)]">
+                    {isEn ? "Mangrove:" : "Manglar:"}{" "}
+                    {mun.mangrove_buffer_ha != null && mun.mangrove_buffer_ha > 0
+                      ? `${fmtNumber(mun.mangrove_buffer_ha, language, 1)} ha`
+                      : isEn
+                        ? "No data"
+                        : "Sin dato"}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -704,7 +768,32 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
               ))}
             </div>
 
-            {goalGap && (
+            {goalGap && (() => {
+              const desalMw =
+                goalGap.recommended_desal_mw ??
+                Number(((goalGap.recommended_desal_lps * 3.6 * 3.8) / 1000).toFixed(2));
+              const desalCapex =
+                goalGap.desal_capex_mdp ??
+                Number((goalGap.recommended_desal_lps * 5.2).toFixed(1));
+              const changedLevers = Object.entries(goalGap.optimal_levers || {})
+                .map(([k, nextVal]) => {
+                  const spec =
+                    PRIMARY_LEVER_SPECS.find((s) => s.k === k) ||
+                    ADVANCED_LEVER_SPECS.find((s) => s.k === k);
+                  const prevVal = Number(
+                    customLevers[k] ?? simulation?.levers?.[k] ?? spec?.min ?? 0,
+                  );
+                  return {
+                    key: k,
+                    label: spec ? (isEn ? spec.lEn : spec.lEs) : k,
+                    unit: spec?.unit || "",
+                    prevVal,
+                    nextVal: Number(nextVal),
+                  };
+                })
+                .filter((row) => Math.abs(row.prevVal - row.nextVal) > 1e-4);
+
+              return (
               <>
                 <div className="grid grid-cols-2 gap-2.5">
                   <div className="hig-content-group rounded-2xl p-3">
@@ -715,18 +804,40 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                       {fmtNumber(goalGap.projected_new_homes_2050, language)}
                     </p>
                     <p className="text-[10.5px] text-[var(--hig-green)]">
-                      {isEn ? "Infill coverage:" : "Cobertura infill:"} {goalGap.infill_absorption_coverage_pct}%
+                      {isEn ? "Infill coverage:" : "Cobertura infill:"} {goalGap.infill_absorption_coverage_pct}% [{isEn ? "MODELED" : "MODELADO"}]
                     </p>
                   </div>
                   <div className="hig-content-group rounded-2xl p-3">
                     <p className="text-[10.5px] font-medium text-[var(--hig-ink-2)]">
-                      {isEn ? "Required CAPEX" : "CAPEX Requerido"}
+                      {isEn ? "Total Goal CAPEX" : "CAPEX Meta Total"}
                     </p>
                     <p className="font-mono-num mt-1 text-[16px] font-semibold text-[var(--hig-amber)]">
                       {fmtCurrencyMdp(goalGap.estimated_capex_mdp_mxn, language)}
                     </p>
-                    <p className="text-[10.5px] text-[var(--hig-cyan)]">
-                      Desal: +{fmtNumber(goalGap.recommended_desal_lps, language)} lps · {fmtNumber(goalGap.target_solar_mw, language, 1)} MW
+                    <p className="text-[9.5px] text-[var(--hig-ink-3)]">
+                      5.20 MDP/lps SWRO · {isEn ? "MODELED" : "MODELADO"}
+                    </p>
+                  </div>
+                  <div className="hig-content-group rounded-2xl p-3">
+                    <p className="text-[10.5px] font-medium text-[var(--hig-ink-2)]">
+                      {isEn ? "SWRO Desalination" : "Desalación SWRO"}
+                    </p>
+                    <p className="font-mono-num mt-1 text-[14px] font-semibold text-[var(--hig-cyan)]">
+                      +{fmtNumber(goalGap.recommended_desal_lps, language)} lps · {desalMw.toFixed(2)} MW
+                    </p>
+                    <p className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">
+                      {fmtNumber(desalCapex, language, 1)} MDP · 3.8 kWh/m³ [{isEn ? "MODELED" : "MODELADO"}]
+                    </p>
+                  </div>
+                  <div className="hig-content-group rounded-2xl p-3">
+                    <p className="text-[10.5px] font-medium text-[var(--hig-ink-2)]">
+                      {isEn ? "Rooftop Solar PV" : "Solar PV en Techos"}
+                    </p>
+                    <p className="font-mono-num mt-1 text-[14px] font-semibold text-[var(--hig-amber)]">
+                      {fmtNumber(goalGap.target_solar_mw, language, 1)} MW
+                    </p>
+                    <p className="text-[9.5px] text-[var(--hig-ink-3)]">
+                      {goalTargets.target_rooftop_solar_pct}% {isEn ? "roof target" : "meta cubiertas"} [{isEn ? "MODELED" : "MODELADO"}]
                     </p>
                   </div>
                 </div>
@@ -749,16 +860,62 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onApplyOptimalLevers(goalGap.optimal_levers)}
-                  className="hig-lift flex w-full items-center justify-center gap-2 rounded-full bg-[var(--hig-accent)] hover:bg-[var(--hig-accent-hover)] px-4 py-2.5 text-[12px] font-semibold text-white shadow-md shadow-[var(--hig-accent)]/25 transition-colors cursor-pointer"
-                >
-                  <span>{isEn ? "Load Optimal Levers in Simulator" : "Cargar Palancas Óptimas en Simulador"}</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </button>
+                {!confirmLoadLeversOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (changedLevers.length === 0) {
+                        onApplyOptimalLevers(goalGap.optimal_levers);
+                      } else {
+                        setConfirmLoadLeversOpen(true);
+                      }
+                    }}
+                    className="hig-lift flex w-full items-center justify-center gap-2 rounded-full bg-[var(--hig-accent)] hover:bg-[var(--hig-accent-hover)] px-4 py-2.5 text-[12px] font-semibold text-white shadow-md shadow-[var(--hig-accent)]/25 transition-colors cursor-pointer"
+                  >
+                    <span>{isEn ? "Load Optimal Levers in Simulator" : "Cargar Palancas Óptimas en Simulador"}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <div className="hig-content-group rounded-2xl p-3 ring-1 ring-[var(--hig-amber)]/45 space-y-2 text-[10.5px]">
+                    <p className="font-semibold text-[var(--hig-amber)]">
+                      {isEn
+                        ? `${changedLevers.length} levers will be updated in Scenarios:`
+                        : `Se cambiarán ${changedLevers.length} palancas en Escenarios:`}
+                    </p>
+                    <div className="max-h-32 overflow-y-auto space-y-1 font-mono-num text-[10px]">
+                      {changedLevers.map((row) => (
+                        <div key={row.key} className="flex items-center justify-between gap-2">
+                          <span className="text-[var(--hig-ink-2)] truncate">{row.label}</span>
+                          <span className="text-[var(--hig-ink)] shrink-0">
+                            {row.prevVal} → <strong className="text-[var(--hig-accent)]">{row.nextVal}</strong>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmLoadLeversOpen(false);
+                          onApplyOptimalLevers(goalGap.optimal_levers);
+                        }}
+                        className="flex-1 rounded-full bg-[var(--hig-accent)] px-3 py-1.5 font-semibold text-white cursor-pointer"
+                      >
+                        {isEn ? "Confirm Apply" : "Confirmar Cambio"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmLoadLeversOpen(false)}
+                        className="rounded-full bg-[var(--hig-pill-bg)] px-3 py-1.5 font-semibold text-[var(--hig-ink-2)] cursor-pointer"
+                      >
+                        {isEn ? "Cancel" : "Cancelar"}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </>
-            )}
+              );
+            })()}
           </>
         )}
 
@@ -876,26 +1033,66 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                 )}
               </div>
 
-              {dc?.bau_delta_2050 && (
-                <div className="grid grid-cols-3 gap-1.5 pt-0.5 text-center text-[9.5px]">
-                  <div className="rounded-xl bg-[var(--hig-pill-bg)] px-1.5 py-1">
-                    <p className="text-[var(--hig-ink-3)]">{isEn ? "vs BAU SDI" : "vs BAU SDI"}</p>
-                    <p className={`font-mono-num font-semibold ${dc.bau_delta_2050.sdi_delta >= 0 ? "text-[var(--hig-green)]" : "text-[var(--hig-red)]"}`}>
-                      {dc.bau_delta_2050.sdi_delta >= 0 ? "+" : ""}{dc.bau_delta_2050.sdi_delta} pts
-                    </p>
+              {(() => {
+                const bauDelta = dc?.bau_delta_active_year ?? dc?.bau_delta_2050;
+                if (!bauDelta) return null;
+                return (
+                  <div className={`space-y-1.5 pt-0.5 transition-opacity ${simLoading ? "opacity-50" : ""}`}>
+                    <div className="grid grid-cols-3 gap-1.5 text-center text-[9.5px]">
+                      <div className="rounded-xl bg-[var(--hig-pill-bg)] px-1.5 py-1">
+                        <p className="text-[var(--hig-ink-3)]">vs BAU SDI ({bauDelta.year ?? targetYear})</p>
+                        <p className={`font-mono-num font-semibold ${bauDelta.sdi_delta >= 0 ? "text-[var(--hig-green)]" : "text-[var(--hig-red)]"}`}>
+                          {simLoading ? (isEn ? "Calculating…" : "Calculando…") : `${bauDelta.sdi_delta >= 0 ? "+" : ""}${bauDelta.sdi_delta} pts`}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[var(--hig-pill-bg)] px-1.5 py-1">
+                        <p className="text-[var(--hig-ink-3)]">{isEn ? "vs BAU Water" : "vs BAU Agua"}</p>
+                        <p className={`font-mono-num font-semibold ${bauDelta.aquifer_delta_hm3 >= 0 ? "text-[var(--hig-cyan)]" : "text-[var(--hig-red)]"}`}>
+                          {simLoading
+                            ? (isEn ? "Calculating…" : "Calculando…")
+                            : `${bauDelta.aquifer_delta_hm3 >= 0 ? "+" : ""}${bauDelta.aquifer_delta_hm3} hm³/yr`}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[var(--hig-pill-bg)] px-1.5 py-1">
+                        <p className="text-[var(--hig-ink-3)]">{isEn ? "Sprawl Saved" : "Suelo Ahorrado"}</p>
+                        <p className="font-mono-num font-semibold text-[var(--hig-green)]">
+                          {simLoading
+                            ? (isEn ? "Calculating…" : "Calculando…")
+                            : `${bauDelta.sprawl_avoided_ha >= 0 ? "+" : ""}${fmtNumber(bauDelta.sprawl_avoided_ha, language, 0)} ha`}
+                        </p>
+                      </div>
+                    </div>
+                    {!simLoading && bauDelta.scenario_aquifer_hm3_yr != null && bauDelta.bau_aquifer_hm3_yr != null && (
+                      <p className="font-mono-num text-[9.5px] text-center text-[var(--hig-ink-2)]">
+                        {isEn ? "Aquifer" : "Acuífero"} {bauDelta.year ?? targetYear}: {bauDelta.scenario_aquifer_hm3_yr >= 0 ? "+" : ""}{bauDelta.scenario_aquifer_hm3_yr} − BAU ({bauDelta.bau_aquifer_hm3_yr >= 0 ? "+" : ""}{bauDelta.bau_aquifer_hm3_yr}) ={" "}
+                        <strong className="text-[var(--hig-cyan)]">
+                          {bauDelta.aquifer_delta_hm3 >= 0 ? "+" : ""}{bauDelta.aquifer_delta_hm3} hm³/yr
+                        </strong>{" "}
+                        [{isEn ? "MODELED" : "MODELADO"}]
+                      </p>
+                    )}
                   </div>
-                  <div className="rounded-xl bg-[var(--hig-pill-bg)] px-1.5 py-1">
-                    <p className="text-[var(--hig-ink-3)]">{isEn ? "vs BAU Water" : "vs BAU Agua"}</p>
-                    <p className={`font-mono-num font-semibold ${dc.bau_delta_2050.aquifer_delta_hm3 >= 0 ? "text-[var(--hig-cyan)]" : "text-[var(--hig-red)]"}`}>
-                      {dc.bau_delta_2050.aquifer_delta_hm3 >= 0 ? "+" : ""}{dc.bau_delta_2050.aquifer_delta_hm3} hm³
-                    </p>
-                  </div>
-                  <div className="rounded-xl bg-[var(--hig-pill-bg)] px-1.5 py-1">
-                    <p className="text-[var(--hig-ink-3)]">{isEn ? "Sprawl Saved" : "Suelo Ahorrado"}</p>
-                    <p className="font-mono-num font-semibold text-[var(--hig-green)]">
-                      {dc.bau_delta_2050.sprawl_avoided_ha >= 0 ? "+" : ""}{fmtNumber(dc.bau_delta_2050.sprawl_avoided_ha, language, 0)} ha
-                    </p>
-                  </div>
+                );
+              })()}
+              {dc?.feasible_potential && (
+                <div className="rounded-xl bg-[var(--hig-pill-bg)] px-2.5 py-1.5 text-[9.5px] text-[var(--hig-ink-2)] space-y-0.5">
+                  <p className="font-semibold text-[var(--hig-ink)]">
+                    {isEn ? "Technical vs Data-Feasible Potential (G-02):" : "Potencial Técnico vs Factible Acotado (G-02):"}
+                  </p>
+                  <p className="font-mono-num">
+                    Infill: {fmtNumber(dc.feasible_potential.technical_infill_homes, language)} {isEn ? "tech" : "téc."} →{" "}
+                    <strong className="text-[var(--hig-green)]">
+                      {fmtNumber(dc.feasible_potential.feasible_infill_homes, language)} {isEn ? "water-feasible" : "factible hídrico"}
+                    </strong>{" "}
+                    ({dc.feasible_potential.water_limiting_citation})
+                  </p>
+                  <p className="font-mono-num">
+                    Solar: {fmtNumber(dc.feasible_potential.technical_solar_mw, language, 1)} MW {isEn ? "tech" : "téc."} →{" "}
+                    <strong className="text-[var(--hig-amber)]">
+                      {fmtNumber(dc.feasible_potential.feasible_solar_mw, language, 1)} MW {isEn ? "SIBCS-feasible" : "factible red"}
+                    </strong>{" "}
+                    ({dc.feasible_potential.grid_limiting_citation})
+                  </p>
                 </div>
               )}
             </div>
@@ -938,34 +1135,52 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     );
                   })}
                 </div>
-                {paretoResult && (
-                  <div className="grid grid-cols-3 gap-1.5 pt-0.5">
-                    {paretoResult.pareto_options.map((opt) => {
-                      const active = paretoResult.selected_objective === opt.objective && !activePlaybookId;
-                      return (
-                        <button
-                          key={opt.objective}
-                          type="button"
-                          onClick={() => onSelectParetoOption?.(opt.objective)}
-                          className={`rounded-xl p-2 text-left transition-all cursor-pointer ${
-                            active
-                              ? "bg-[var(--hig-accent)]/16 ring-1 ring-[var(--hig-accent)]"
-                              : "bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)]"
-                          }`}
-                        >
-                          <p className="text-[9px] font-semibold text-[var(--hig-accent)] truncate">{opt.badge}</p>
-                          <p className="font-mono-num text-[11px] font-semibold text-[var(--hig-ink)]">SDI {opt.sdi_score_2050}</p>
-                          <p className="font-mono-num text-[9px] text-[var(--hig-ink-2)]">
-                            {opt.aquifer_balance_2050_hm3 >= 0 ? "+" : ""}{opt.aquifer_balance_2050_hm3} hm³
-                          </p>
-                          <p className="font-mono-num text-[8.5px] text-[var(--hig-ink-3)]">
-                            {fmtNumber(opt.scenario_capex_25yr_mdp, language, 0)} MDP
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                {paretoResult && (() => {
+                  const uniqueBySig = new Map<string, typeof paretoResult.pareto_options[number]>();
+                  for (const opt of paretoResult.pareto_options) {
+                    const sig = JSON.stringify(opt.levers);
+                    if (!uniqueBySig.has(sig)) uniqueBySig.set(sig, opt);
+                  }
+                  const dedupedOpts = Array.from(uniqueBySig.values());
+                  return (
+                    <div className="space-y-1.5 pt-0.5">
+                      <div className={`grid gap-1.5 ${dedupedOpts.length === 2 ? "grid-cols-2" : dedupedOpts.length === 1 ? "grid-cols-1" : "grid-cols-3"}`}>
+                        {dedupedOpts.map((opt) => {
+                          const active =
+                            (paretoResult.selected_objective === opt.objective ||
+                              opt.converged_with?.includes(paretoResult.selected_objective)) &&
+                            !activePlaybookId;
+                          return (
+                            <button
+                              key={opt.objective}
+                              type="button"
+                              onClick={() => onSelectParetoOption?.(opt.objective)}
+                              className={`rounded-xl p-2 text-left transition-all cursor-pointer ${
+                                active
+                                  ? "bg-[var(--hig-accent)]/16 ring-1 ring-[var(--hig-accent)]"
+                                  : "bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)]"
+                              }`}
+                            >
+                              <p className="text-[9px] font-semibold text-[var(--hig-accent)] truncate">{opt.badge}</p>
+                              <p className="font-mono-num text-[11px] font-semibold text-[var(--hig-ink)]">SDI {opt.sdi_score_2050}</p>
+                              <p className="font-mono-num text-[9px] text-[var(--hig-ink-2)]">
+                                {opt.aquifer_balance_2050_hm3 >= 0 ? "+" : ""}{opt.aquifer_balance_2050_hm3} hm³
+                              </p>
+                              <p className="font-mono-num text-[8.5px] text-[var(--hig-ink-3)]">
+                                {fmtNumber(opt.scenario_capex_25yr_mdp, language, 0)} MDP
+                              </p>
+                              {opt.convergence_note && (
+                                <p className="mt-1 text-[8px] font-medium text-[var(--hig-amber)] leading-tight">
+                                  {opt.convergence_note}
+                                </p>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -1186,17 +1401,53 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                         <span>{isEn ? "3D Impact Map" : "Mapa Impacto 3D"}</span>
                       </button>
                     )}
-                    {onExportScenarioBrief && (
+                    {onExportScenarioBrief && !confirmExportOpen && (
                       <button
                         type="button"
-                        onClick={() => onExportScenarioBrief("markdown")}
+                        onClick={() => setConfirmExportOpen(true)}
                         className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-2.5 py-1 min-h-[28px] max-sm:min-h-[44px] text-[9.5px] font-semibold text-[var(--hig-ink)] cursor-pointer"
                       >
                         <Download className="h-2.5 w-2.5" aria-hidden="true" />
-                        <span>{isEn ? "Export Brief" : "Exportar .md"}</span>
+                        <span>{isEn ? "Export Brief" : "Exportar Resumen"}</span>
                       </button>
                     )}
                   </div>
+                  {onExportScenarioBrief && confirmExportOpen && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--hig-pill-bg)] p-2 text-[10px]">
+                      <span className="font-semibold text-[var(--hig-ink)]">
+                        {isEn ? `Download brief (${scopeId} · ${targetYear})?` : `¿Descargar resumen (${scopeId} · ${targetYear})?`}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmExportOpen(false);
+                            onExportScenarioBrief("markdown");
+                          }}
+                          className="rounded-full bg-[var(--hig-accent)] px-2.5 py-0.5 font-semibold text-white cursor-pointer"
+                        >
+                          .MD
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmExportOpen(false);
+                            onExportScenarioBrief("json");
+                          }}
+                          className="rounded-full bg-[#30D158]/20 px-2.5 py-0.5 font-semibold text-[var(--hig-green)] cursor-pointer"
+                        >
+                          .JSON
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmExportOpen(false)}
+                          className="rounded-full px-2 py-0.5 text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)] cursor-pointer"
+                        >
+                          {isEn ? "Cancel" : "Cancelar"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Pinned A vs Current B Side-by-Side Comparison */}
@@ -1248,17 +1499,27 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className={`grid grid-cols-2 gap-2.5 transition-opacity ${simLoading ? "opacity-50" : ""}`}>
                   <div className="hig-content-group rounded-2xl p-3">
-                    <p className="text-[10.5px] text-[var(--hig-ink-2)]">SDI-100 ({targetYear})</p>
+                    <div className="flex items-center justify-between gap-1">
+                      <p className="text-[10.5px] text-[var(--hig-ink-2)]">SDI-100 ({targetYear})</p>
+                      <span className="rounded-full bg-[#FF9F0A]/15 px-1.5 py-0.5 text-[8px] font-semibold text-[var(--hig-amber)]">
+                        {isEn ? "MODELED" : "MODELADO"}
+                      </span>
+                    </div>
                     <p className="font-mono-num mt-0.5 text-[20px] font-semibold text-[var(--hig-green)]">
-                      {simulation.active_year_snapshot.sdi_score_100}
+                      {simLoading ? (isEn ? "Calculating…" : "Calculando…") : simulation.active_year_snapshot.sdi_score_100}
                     </p>
                   </div>
                   <div className="hig-content-group rounded-2xl p-3">
-                    <p className="text-[10.5px] text-[var(--hig-ink-2)]">
-                      {isEn ? "Aquifer Balance" : "Balance Acuífero"}
-                    </p>
+                    <div className="flex items-center justify-between gap-1">
+                      <p className="text-[10.5px] text-[var(--hig-ink-2)]">
+                        {isEn ? `Aquifer (${targetYear})` : `Acuífero (${targetYear})`}
+                      </p>
+                      <span className="rounded-full bg-[#FF9F0A]/15 px-1.5 py-0.5 text-[8px] font-semibold text-[var(--hig-amber)]">
+                        {isEn ? "MODELED" : "MODELADO"}
+                      </span>
+                    </div>
                     <p
                       className={`font-mono-num mt-0.5 text-[20px] font-semibold ${
                         simulation.active_year_snapshot.aquifer_effective_balance_hm3_yr >= 0
@@ -1266,26 +1527,35 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                           : "text-[var(--hig-red)]"
                       }`}
                     >
-                      {simulation.active_year_snapshot.aquifer_effective_balance_hm3_yr} hm³
+                      {simLoading
+                        ? (isEn ? "Calculating…" : "Calculando…")
+                        : `${simulation.active_year_snapshot.aquifer_effective_balance_hm3_yr} hm³/yr`}
                     </p>
                   </div>
                   <div className="hig-content-group rounded-2xl p-3">
                     <p className="text-[10.5px] text-[var(--hig-ink-2)]">
-                      {isEn ? "SIBCS Margin" : "Margen SIBCS"}
+                      {isEn ? `SIBCS Margin (${targetYear})` : `Margen SIBCS (${targetYear})`}
                     </p>
                     <p className="font-mono-num mt-0.5 text-[15px] font-semibold text-[var(--hig-cyan)]">
-                      {fmtNumber(simulation.active_year_snapshot.sibcs_headroom_mw, language, 1)} MW
+                      {simLoading ? (isEn ? "Calculating…" : "Calculando…") : `${fmtNumber(simulation.active_year_snapshot.sibcs_headroom_mw, language, 1)} MW`}
                     </p>
                     <p className="font-mono-num text-[10px] text-[var(--hig-ink-3)]">
-                      {fmtNumber(simulation.active_year_snapshot.sibcs_reserve_margin_pct, language, 1)}% {isEn ? "reserve" : "reserva"}
+                      {simLoading ? "..." : `${fmtNumber(simulation.active_year_snapshot.sibcs_reserve_margin_pct, language, 1)}% ${isEn ? "reserve" : "reserva"}`}
                     </p>
                   </div>
                   <div className="hig-content-group rounded-2xl p-3">
                     <p className="text-[10.5px] text-[var(--hig-ink-2)]">
-                      {isEn ? "Deployed Solar" : "Solar Desplegada"}
+                      {isEn ? `Deployed Solar (${targetYear})` : `Solar Desplegada (${targetYear})`}
                     </p>
                     <p className="font-mono-num mt-0.5 text-[15px] font-semibold text-[var(--hig-amber)]">
-                      {fmtNumber(simulation.active_year_snapshot.deployed_rooftop_solar_mw, language, 1)} MW
+                      {simLoading
+                        ? (isEn ? "Calculating…" : "Calculando…")
+                        : `${fmtNumber(
+                            simulation.trajectory.find((t) => t.year === targetYear)?.deployed_rooftop_solar_mw ??
+                              simulation.active_year_snapshot.deployed_rooftop_solar_mw,
+                            language,
+                            1,
+                          )} MW`}
                     </p>
                   </div>
                 </div>
@@ -1293,12 +1563,14 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                 {/* 5 Real-Data Subsystem & Fiscal Constraint Meters */}
                 {dc && dc.subsystem_checks.length > 0 && (
                   <div className="hig-content-group rounded-2xl p-3.5 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-[var(--hig-ink-2)]">
                         {isEn ? "Real-Data Carrying Capacity" : "Límites por Datos Reales"}
                       </span>
                       <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">
-                        {fmtCurrencyMdp(dc.scenario_capex_25yr_mdp, language)} / {fmtNumber(dc.fiscal_envelope_25yr_mdp, language, 0)} MDP
+                        {isEn
+                          ? `${fmtNumber(dc.scenario_capex_25yr_mdp, language, 0)} MDP used of ${fmtNumber(dc.fiscal_envelope_25yr_mdp, language, 0)} MDP ceiling (${dc.fiscal_utilization_pct.toFixed(0)}%)`
+                          : `${fmtNumber(dc.scenario_capex_25yr_mdp, language, 0)} MDP usados de ${fmtNumber(dc.fiscal_envelope_25yr_mdp, language, 0)} MDP de techo (${dc.fiscal_utilization_pct.toFixed(0)}%)`}
                       </span>
                     </div>
                     <div className="space-y-2">
@@ -1446,8 +1718,15 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                           {simulation.trajectory[simulation.trajectory.length - 1]?.sdi_p10 ?? "-"} /{" "}
                           {simulation.sdi_score_2050} /{" "}
                           {simulation.trajectory[simulation.trajectory.length - 1]?.sdi_p90 ?? "-"}
-                        </span>{" "}
-                        · RMSE: {String(simulation.vvuq.validation_error_rmse_or_mape.aquifer_2020_2023_rmse_hm3 ?? "2.23")} hm³
+                        </span>
+                      </p>
+                      <p className="font-mono-num text-[9.5px] text-[var(--hig-ink-2)]">
+                        {String(
+                          simulation.vvuq.validation_error_rmse_or_mape.aquifer_rmse_label ??
+                            (isEn
+                              ? `Water balance RMSE (CONAGUA 2020–2023): ${String(simulation.vvuq.validation_error_rmse_or_mape.aquifer_2020_2023_rmse_hm3 ?? "2.228")} hm³/yr`
+                              : `RMSE balance acuífero (CONAGUA 2020–2023): ${String(simulation.vvuq.validation_error_rmse_or_mape.aquifer_2020_2023_rmse_hm3 ?? "2.228")} hm³/año`),
+                        )}
                       </p>
                       <p className="text-[9.5px] text-[var(--hig-amber)] leading-snug">
                         {simulation.vvuq.legal_disclaimer}
@@ -1633,7 +1912,13 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   <p className="text-[11px] leading-snug text-[var(--hig-ink-2)]">{act.rationale}</p>
                   <button
                     type="button"
-                    onClick={() => onFlyTo(act.camera)}
+                    onClick={() => {
+                      if (onFlyToAgebHighlight && act.ageb_cvegeo) {
+                        onFlyToAgebHighlight(act.ageb_cvegeo, act.camera);
+                      } else {
+                        onFlyTo(act.camera);
+                      }
+                    }}
                     className="flex items-center gap-1.5 rounded-full bg-[#30D158]/15 px-3 py-1 text-[11px] font-semibold text-[var(--hig-green)] hover:bg-[#30D158]/25 transition-colors cursor-pointer"
                   >
                     <Navigation className="h-3 w-3" />

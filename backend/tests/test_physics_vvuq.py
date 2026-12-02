@@ -86,10 +86,11 @@ def test_arroyo_flood_sfincs_cog_and_vvuq() -> None:
             assert ds.overviews(1)
 
 
-def _run_ogc_async_process(process_id: str, inputs: dict) -> dict:
+def _run_ogc_async_process(process_id: str, inputs: dict, extra_headers: dict[str, str] | None = None) -> dict:
+    hdrs = {"Prefer": "respond-async", **(extra_headers or {})}
     r = client.post(
         f"/ogc/processes/{process_id}/execution",
-        headers={"Prefer": "respond-async"},
+        headers=hdrs,
         json={"inputs": inputs},
     )
     assert r.status_code == 201
@@ -107,7 +108,7 @@ def _run_ogc_async_process(process_id: str, inputs: dict) -> dict:
     raise AssertionError(f"OGC async job {job_id} ({process_id}) timed out")
 
 
-def test_async_ogc_physics_processes_flood_network_wntr() -> None:
+def test_async_ogc_physics_processes_flood_network_wntr(monkeypatch) -> None:
     flood_res = _run_ogc_async_process(
         "arroyo_flood_sfincs",
         {"city_slug": "la_paz", "return_period_yr": 100, "suds_coverage_pct": 30.0},
@@ -127,9 +128,19 @@ def test_async_ogc_physics_processes_flood_network_wntr() -> None:
     assert len(iso_feats) == 3
     _assert_vvuq_block(net_res["vvuq"])
 
+    # G-08: Anonymous WNTR critical water-network execution is blocked (HTTP 401)
+    anon_wntr = client.post(
+        "/ogc/processes/water_network_wntr/execution",
+        headers={"Prefer": "respond-async"},
+        json={"inputs": {"pilot_id": "la_paz_tandeo", "ptar_reuse_pct": 68.0, "desal_added_lps": 150.0}},
+    )
+    assert anon_wntr.status_code == 401
+
+    monkeypatch.setenv("BCS2050_PLANNER_API_TOKENS", "test-wntr-token")
     wntr_res = _run_ogc_async_process(
         "water_network_wntr",
         {"pilot_id": "la_paz_tandeo", "ptar_reuse_pct": 68.0, "desal_added_lps": 150.0},
+        extra_headers={"X-BCS-Planner-Token": "test-wntr-token"},
     )
     assert wntr_res["process_id"] == "water_network_wntr"
     assert wntr_res["summary"]["mean_pressure_gain_m"] > 0

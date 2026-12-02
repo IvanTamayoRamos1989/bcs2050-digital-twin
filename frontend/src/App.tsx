@@ -183,7 +183,10 @@ export const App: React.FC = () => {
   const [physicsJobStatus, setPhysicsJobStatus] = useState<OgcPhysicsJobStatus | null>(null);
   const [physicsOverlay, setPhysicsOverlay] = useState<ActivePhysicsOverlay | null>(null);
   const [aiMapHighlight, setAiMapHighlight] = useState<ChatMapAction | null>(null);
+  const [highlightedAgebCvegeo, setHighlightedAgebCvegeo] = useState<string | null>(null);
   const physicsRunTokenRef = useRef<number>(0);
+  const preChatLayersRef = useRef<LayerVisibility | null>(null);
+  const agebHighlightTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -207,12 +210,29 @@ export const App: React.FC = () => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => {
       setStatusToast(null);
-    }, 2400);
+    }, 2800);
+  }, []);
+
+  const clearSelectionState = useCallback((clearPareto = false) => {
+    setInspection(null);
+    setSelectedH3Index(null);
+    setTrackedTarget(null);
+    setHighlightedAgebCvegeo(null);
+    if (clearPareto) setParetoResult(null);
+  }, []);
+
+  const clearAiOverlay = useCallback(() => {
+    setAiMapHighlight(null);
+    if (preChatLayersRef.current) {
+      setLayers(preChatLayersRef.current);
+      preChatLayersRef.current = null;
+    }
   }, []);
 
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (agebHighlightTimerRef.current) window.clearTimeout(agebHighlightTimerRef.current);
     };
   }, []);
 
@@ -421,6 +441,7 @@ export const App: React.FC = () => {
   const handleScopeChange = useCallback(
     (newScope: string, cam?: CameraPreset) => {
       setActiveTourId(null);
+      clearSelectionState(true);
       setScopeId(newScope);
       setActiveCitySlug("");
       if (cam) {
@@ -435,12 +456,13 @@ export const App: React.FC = () => {
         if (corMap[newScope]) setCameraTarget({ ...corMap[newScope] });
       }
     },
-    [overview],
+    [clearSelectionState, overview],
   );
 
   const handleCityJump = useCallback(
     (citySlug: string) => {
       setActiveTourId(null);
+      clearSelectionState(true);
       setActiveCitySlug(citySlug);
       if (!citySlug || !overview?.cities[citySlug]) return;
       const city = overview.cities[citySlug];
@@ -448,7 +470,7 @@ export const App: React.FC = () => {
       setCameraTarget({ ...city.camera });
       showToast(`${city.name} · ${city.buildings_count.toLocaleString()} ${language === "en" ? "3D buildings" : "edificios 3D"}`);
     },
-    [language, overview, showToast],
+    [clearSelectionState, language, overview, showToast],
   );
 
   const handleToggleLayer = useCallback((k: keyof LayerVisibility) => {
@@ -480,13 +502,14 @@ export const App: React.FC = () => {
           if (typeof window !== "undefined" && window.innerWidth < 768) {
             setLeftCollapsed(true);
           }
-          if (viewMode === "technical" && phase !== "diagnostics") setPhase("diagnostics");
+          // U-03: Preserve active scenario / goals / recommendations tab when clicking the map;
+          // PhaseTelemetryPanel renders the site inspector card non-destructively above active tabs.
         })
         .catch((err) => {
           console.warn("Inspect failed:", err);
         });
     },
-    [phase, viewMode],
+    [],
   );
 
   const handleSelectScenario = useCallback((name: string) => {
@@ -567,6 +590,7 @@ export const App: React.FC = () => {
       setParetoResult((prev) => (prev ? { ...prev, selected_objective: objective } : prev));
       setActivePlaybookId(null);
       setScenarioName("COMPACT_SUSTAINABLE_2050");
+      setTargetYear(2050);
       setEnforceDataLimits(true);
       setCustomLevers(opt.levers);
       showToast(`${opt.title} · SDI ${opt.sdi_score_2050}`);
@@ -595,7 +619,7 @@ export const App: React.FC = () => {
   const handleExportScenarioBrief = useCallback(
     async (format: "markdown" | "json") => {
       try {
-        const filename = await TwinAPI.exportScenarioBrief({
+        const { filename, bytes } = await TwinAPI.exportScenarioBrief({
           scope_id: scopeId,
           scenario_name: scenarioName,
           target_year: targetYear,
@@ -605,7 +629,12 @@ export const App: React.FC = () => {
           format,
           language,
         });
-        showToast(language === "en" ? `Exported ${filename}` : `Exportado ${filename}`);
+        const kb = (bytes / 1024).toFixed(1);
+        showToast(
+          language === "en"
+            ? `Downloaded ${filename} (${kb} KB)`
+            : `Descargado: ${filename} (${kb} KB)`,
+        );
       } catch (err) {
         console.warn("Export scenario brief failed:", err);
         showToast(language === "en" ? "Export failed" : "Error al exportar resumen");
@@ -625,13 +654,41 @@ export const App: React.FC = () => {
     [language, showToast],
   );
 
+  const handleFlyToAgebHighlight = useCallback(
+    (agebCvegeo: string, cam: CameraPreset) => {
+      setCameraTarget({ ...cam });
+      setHighlightedAgebCvegeo(agebCvegeo);
+      if (agebHighlightTimerRef.current) window.clearTimeout(agebHighlightTimerRef.current);
+      agebHighlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedAgebCvegeo(null);
+      }, 5200);
+      handleInspectLocation(cam.lon, cam.lat, null, agebCvegeo);
+      showToast(
+        language === "en"
+          ? `3D Polygon highlighted: AGEB ${agebCvegeo.slice(-4)} (5s)`
+          : `Polígono 3D resaltado: AGEB ${agebCvegeo.slice(-4)} (5s)`,
+      );
+    },
+    [handleInspectLocation, language, showToast],
+  );
+
   const handleApplyMapAction = useCallback(
     (action: ChatMapAction) => {
       if (action.clear_highlight) {
-        setAiMapHighlight(null);
+        clearAiOverlay();
         if (action.fly_to) setCameraTarget({ ...action.fly_to });
         showToast(language === "en" ? "Map highlight cleared" : "Filtro de mapa limpiado");
         return;
+      }
+
+      if (action.clear_previous_layers) {
+        clearAiOverlay();
+        showToast(action.title || (language === "en" ? "Previous layers cleared" : "Capas previas retiradas"));
+        return;
+      }
+
+      if (preChatLayersRef.current === null) {
+        preChatLayersRef.current = { ...layers };
       }
 
       if ((action.layers_to_enable && action.layers_to_enable.length > 0) || (action.layers_to_disable && action.layers_to_disable.length > 0)) {
@@ -659,6 +716,7 @@ export const App: React.FC = () => {
       if (action.scenario_action?.open_scenarios_tab) {
         const scAct = action.scenario_action;
         if (scAct.scope_id && scAct.scope_id !== scopeId) {
+          clearSelectionState(true);
           setScopeId(scAct.scope_id);
           setActiveCitySlug("");
         }
@@ -685,6 +743,7 @@ export const App: React.FC = () => {
       if ((action.highlight_geojson?.features && action.highlight_geojson.features.length > 0) || (action.legend && action.legend.length > 0)) {
         setAiMapHighlight(action);
       } else {
+        setAiMapHighlight(null);
         showToast(`${language === "en" ? "Map synced" : "Mapa actualizado"} · ${action.title}`);
       }
       if (action.fly_to) {
@@ -692,12 +751,13 @@ export const App: React.FC = () => {
         setCameraTarget({ ...action.fly_to });
       }
     },
-    [handleRunOptimize, language, scopeId, showToast],
+    [clearAiOverlay, clearSelectionState, handleRunOptimize, language, layers, scopeId, showToast],
   );
 
   const handleStartTour = useCallback(
     (tourId: string) => {
       const target = tours.find((t) => t.id === tourId);
+      clearSelectionState(Boolean(target?.scope_id && target.scope_id !== scopeId));
       setEngineMode("deck3d");
       if (target?.scope_id) {
         setScopeId(target.scope_id);
@@ -712,7 +772,7 @@ export const App: React.FC = () => {
       }
       setActiveTourId(tourId);
     },
-    [tours],
+    [clearSelectionState, scopeId, tours],
   );
 
   const handleResetStateView = useCallback(() => {
@@ -829,6 +889,12 @@ export const App: React.FC = () => {
       ? inspection.ageb.cvegeo_ageb
       : null;
 
+  const isSimStale =
+    simLoading ||
+    !simulation ||
+    simulation.scope_id !== scopeId ||
+    simulation.target_year !== targetYear;
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[var(--hig-bg)] text-[var(--hig-ink)] select-none">
       {/* WCAG 2.1 AA Skip Navigation Link */}
@@ -867,13 +933,21 @@ export const App: React.FC = () => {
               sensorThings={sensorThings}
               physicsOverlay={physicsOverlay}
               aiMapHighlight={aiMapHighlight}
-              onClearAiHighlight={() => setAiMapHighlight(null)}
+              onClearAiHighlight={clearAiOverlay}
               citizenPins={citizenPins}
               pendingPinCoords={pendingPinCoords}
               pinPlacementMode={pinPlacementMode}
               onMapClickForPin={handleMapClickForPin}
               onCancelPinPlacement={() => setPinPlacementMode(false)}
               selectedAgebId={selectedAgebId}
+              highlightedAgebId={highlightedAgebCvegeo}
+              scopeTotalBuildings={
+                activeCitySlug && overview?.cities[activeCitySlug]
+                  ? overview.cities[activeCitySlug].buildings_count
+                  : scopeId !== "03" && overview?.municipalities[scopeId]
+                    ? overview.municipalities[scopeId].buildings_3d_count
+                    : overview?.state.buildings_3d_count || 396823
+              }
               h3Resolution={h3Resolution}
               h3Extruded={h3Extruded}
               selectedH3Index={selectedH3Index}
@@ -1165,8 +1239,14 @@ export const App: React.FC = () => {
             onLeverChange={(k, v) => setCustomLevers((prev) => ({ ...prev, [k]: v }))}
             onResetLevers={() => setCustomLevers({})}
             simulation={simulation}
-            simLoading={simLoading}
+            simLoading={isSimStale}
             recommendations={recommendations}
+            onClearActiveScenario={() => {
+              setActivePlaybookId(null);
+              setScenarioName("BAU_TENDENCIAL");
+              setCustomLevers({});
+            }}
+            onFlyToAgebHighlight={handleFlyToAgebHighlight}
             physicsOverlay={physicsOverlay}
             physicsJobStatus={physicsJobStatus}
             onRunPhysicsProcess={handleRunPhysicsProcess}
@@ -1202,14 +1282,17 @@ export const App: React.FC = () => {
         <Suspense fallback={null}>
           <StrategistChatDrawer
             open={chatOpen}
-            onClose={() => setChatOpen(false)}
+            onClose={() => {
+              setChatOpen(false);
+              clearAiOverlay();
+            }}
             scopeId={scopeId}
             scenarioName={scenarioName}
             language={language}
             leftSidebarOpen={!leftCollapsed}
             onFlyTo={(cam) => setCameraTarget({ ...cam })}
             onApplyMapAction={handleApplyMapAction}
-            onClearMapHighlight={() => setAiMapHighlight(null)}
+            onClearMapHighlight={clearAiOverlay}
           />
         </Suspense>
       )}
