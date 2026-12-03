@@ -63,7 +63,8 @@ def test_d03_d04_params_bcs2050_consistency_across_panels(monkeypatch: pytest.Mo
             "target_city15_score": 88.0,
             "target_infill_share_pct": 68.0,
             "target_ptar_reuse_pct": 72.0,
-            "target_rooftop_solar_pct": 20.0,
+            # H3: Los Cabos SIBCS+BESS grid hosting ceiling = 156.7 MW (10.9% of 1,436 MW roofs); compare 6% vs 75%
+            "target_rooftop_solar_pct": 6.0,
             "target_suds_coverage_pct": 85.0,
         },
     ).json()

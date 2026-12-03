@@ -541,6 +541,65 @@ def _resolve_spatial_map_action_raw(
             },
         }
 
+    # 1.0 Coastal Ecosystems (Mangroves, Ramsar Wetlands, Coral Reefs, Desert Oases - H9)
+    if any(p in q_low for p in (
+        "manglar", "mangrove", "humedal", "wetland", "ramsar", "arrecife", "coral", "oasis",
+        "ecosistema costero", "ecosistemas costeros"
+    )):
+        eco_fc = load_layer_geojson("coastal_ecosystems")
+        feats = eco_fc.get("features") or []
+        if muni_code and muni_code in MUN_BBOXES:
+            scoped = [f for f in feats if _in_bbox(f, MUN_BBOXES[muni_code])]
+            if scoped:
+                feats = scoped
+
+        tagged: list[dict[str, Any]] = []
+        by_type: dict[str, dict[str, Any]] = {}
+        total_ha = 0.0
+        for f in feats[:180]:
+            p = f.get("properties") or {}
+            etype = str(p.get("eco_type") or "coastal_habitat")
+            aha = float(p.get("area_ha") or 0.0)
+            total_ha += aha
+            bucket = by_type.setdefault(etype, {"count": 0, "area_ha": 0.0})
+            bucket["count"] += 1
+            bucket["area_ha"] = round(bucket["area_ha"] + aha, 1)
+            fill = [20, 184, 166, 175] if "mangr" in etype.lower() else [56, 189, 248, 165]
+            line = [15, 118, 110, 235]
+            tagged.append(
+                _tag_feat(
+                    f,
+                    fill=fill,
+                    line=line,
+                    title=str(p.get("name") or etype),
+                    detail=f"{etype} · {aha:,.1f} ha · {p.get('source') or 'SEMARNAT/CONABIO'}",
+                )
+            )
+        hl_fc = _fit_geojson_size(tagged)
+        shown_count = len(hl_fc.get("features") or [])
+        cam = _compute_camera_from_features(tagged, muni_cam or DEFAULT_STATE_CAM)
+        return {
+            "intent": "coastal_ecosystems",
+            "title": "Mangroves, Ramsar Wetlands & Coastal Ecosystems" if is_en else "Manglares, Humedales Ramsar y Ecosistemas Costeros",
+            "subtitle": f"{len(feats)} polígonos ({round(total_ha):,} ha)" + (f" · {muni_label}" if muni_label else "") if not is_en else f"{len(feats)} polygons ({round(total_ha):,} ha)" + (f" · {muni_label}" if muni_label else ""),
+            "matched_count": shown_count,
+            "total_matched_count": len(feats),
+            "layers_to_enable": ["coastalEcosystems", "anps"],
+            "layers_to_disable": ["aquifers", "hazardAtlas", "powerGrid"],
+            "fly_to": cam,
+            "legend": [
+                {"label": "SEMARNAT Mangroves / Wetlands" if is_en else "Manglares / Humedales SEMARNAT", "color": "#14B8A6"},
+                {"label": "Coral Reefs & Desert Oases" if is_en else "Arrecifes de Coral y Oasis", "color": "#38BDF8"},
+            ],
+            "highlight_geojson": hl_fc,
+            "analysis_context": {
+                "total_ecosystem_polygons": len(feats),
+                "total_area_ha": round(total_ha, 1),
+                "breakdown_by_eco_type": by_type,
+                "scope": muni_label or "Baja California Sur",
+            },
+        }
+
     # 1. Protected Land / Conservation / ANPs / POER
     if any(p in q_low for p in (
         "protected", "protection", "conservation", "anp", "poer", "national park", "biosphere",
@@ -826,10 +885,10 @@ def _resolve_spatial_map_action_raw(
             },
         }
 
-    # 3. Flood, Surge & Cyclone Risk Zones (X-32: include top storm-surge exposed AGEBs)
+    # 3. Flood, Surge & Cyclone Risk Zones (X-32 + H9 tr100)
     if any(p in q_low for p in (
         "flood", "hurricane", "cyclone", "storm surge", "surge", "arroyo", "heatwave", "hazard", "inundacion",
-        "huracan", "marea", "tormenta", "riesgo", "calor", "ciclon", "+6m", "6m"
+        "huracan", "marea", "tormenta", "riesgo", "calor", "ciclon", "+6m", "6m", "tr100", "tr 100", "tr=100", "pluvial", "deslizamiento"
     )):
         haz_fc = load_layer_geojson("hazard_atlas")
         feats = haz_fc.get("features") or []

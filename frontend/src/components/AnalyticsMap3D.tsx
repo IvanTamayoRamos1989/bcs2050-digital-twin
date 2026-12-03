@@ -315,6 +315,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
   }, [phase]);
 
   const [zoom, setZoom] = useState<number>(6.6);
+  const [forceH3Urban, setForceH3Urban] = useState<boolean>(false);
   const [viewportBbox, setViewportBbox] = useState<[number, number, number, number] | null>(null);
   const [h3Cells, setH3Cells] = useState<H3CellRecord[]>([]);
   const [liveElevationM, setLiveElevationM] = useState<number | null>(null);
@@ -1243,8 +1244,9 @@ export const AnalyticsMap3D: React.FC<Props> = ({
       );
     }
 
-    // 5b. Uber H3 Hierarchical Spatial Hex Grid (Res 5-9)
-    if (layers.h3Grid && h3Cells.length > 0) {
+    // 5b. Uber H3 Hierarchical Spatial Hex Grid (Res 5-9) — auto-hidden at urban zoom >= 13 unless overridden (Section 5)
+    const h3VisibleAtZoom = layers.h3Grid && (zoom < 13.0 || forceH3Urban);
+    if (h3VisibleAtZoom && h3Cells.length > 0) {
       const use3DTiles = layers.buildings3d && phase !== "scenarios" && Boolean(tileset3dUrl) && !tilesetError;
       const buildingsVisible = layers.buildings3d && zoom >= 11.8 && (use3DTiles || buildings.length > 0);
       const extrudeH3 = h3Extruded && !buildingsVisible;
@@ -2869,6 +2871,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
     corridorArcs,
     extrusionScale,
     geoCache,
+    forceH3Urban,
     h3Cells,
     h3Extruded,
     isEn,
@@ -3226,17 +3229,43 @@ export const AnalyticsMap3D: React.FC<Props> = ({
             </div>
           </div>
         )}
-        <button
-          type="button"
-          onClick={() => setLegendOpen((v) => !v)}
-          aria-expanded={legendOpen}
-          className={`hig-glass-toolbar hig-lift flex h-8 items-center gap-1.5 rounded-full px-3 text-[11px] font-semibold cursor-pointer ${
-            legendOpen ? "text-[var(--hig-accent)]" : "text-[var(--hig-ink)]"
-          }`}
-        >
-          <Layers className="h-3.5 w-3.5 text-[var(--hig-accent)]" aria-hidden="true" />
-          <span>{isEn ? "Legend" : "Leyenda"}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          {layers.h3Grid && zoom >= 13.0 && (
+            <button
+              type="button"
+              onClick={() => setForceH3Urban((v) => !v)}
+              className={`hig-glass-toolbar hig-lift flex h-8 items-center gap-1 rounded-full px-2.5 text-[10.5px] font-semibold cursor-pointer ${
+                forceH3Urban ? "text-[#5856D6]" : "text-[var(--hig-ink-2)]"
+              }`}
+              title={
+                isEn
+                  ? "H3 hex grid auto-hides at urban scale (z>=13) so parcels & blocks stay legible"
+                  : "La malla H3 se oculta automáticamente en escala urbana (z>=13) para no tapar manzanas"
+              }
+            >
+              <span>
+                {forceH3Urban
+                  ? isEn
+                    ? "Hide H3 (z≥13)"
+                    : "Ocultar H3 (z≥13)"
+                  : isEn
+                    ? "H3 Off (z≥13) · Show"
+                    : "H3 Oculta (z≥13) · Ver"}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setLegendOpen((v) => !v)}
+            aria-expanded={legendOpen}
+            className={`hig-glass-toolbar hig-lift flex h-8 items-center gap-1.5 rounded-full px-3 text-[11px] font-semibold cursor-pointer ${
+              legendOpen ? "text-[var(--hig-accent)]" : "text-[var(--hig-ink)]"
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5 text-[var(--hig-accent)]" aria-hidden="true" />
+            <span>{isEn ? "Legend" : "Leyenda"}</span>
+          </button>
+        </div>
       </div>
 
       {/* Bottom Floating HIG Dynamic Island Telemetry & Quick Actions */}

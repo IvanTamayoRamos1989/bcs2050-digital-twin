@@ -13,8 +13,15 @@ from typing import Any
 
 from backend.config import get_chat_model, get_gemini_location, use_bigquery, use_vertex_strategist
 from backend.metadata_catalog import CANONICAL_KPI_RECONCILIATION
-from backend.params_bcs2050 import PARAMS_BCS2050, get_params_catalog
-from backend.spatial_chat_engine import _detect_all_geo_focuses, detect_query_language, resolve_spatial_map_action
+from backend.params_bcs2050 import (
+    CANONICAL_MUNICIPAL_AQUIFER,
+    CANONICAL_STATE_AQUIFER_TOTALS,
+    PARAMS_BCS2050,
+    get_params_catalog,
+)
+from backend.planning_catalog import PLANNING_INSTRUMENTS_BY_ID, get_applicable_instruments
+from backend.spatial_chat_engine import MUN_BBOXES, _detect_all_geo_focuses, _in_bbox, detect_query_language, resolve_spatial_map_action
+from backend.spatial_store import load_layer_geojson
 from backend.simulation_bridge import (
     answer_strategist_chat,
     compute_goal_gap,
@@ -196,6 +203,125 @@ def retrieve_bigquery_rag_chunks(
     except Exception as exc:
         logger.warning("BigQuery VECTOR_SEARCH RAG failed cleanly: %s", exc)
         return []
+
+
+def retrieve_planning_intelligence(
+    *,
+    query: str,
+    scope_id: str = "03",
+    top_k: int = 8,
+    language: str = "es",
+) -> dict[str, Any]:
+    """Combine deterministic hierarchical planning catalog with BigQuery planning_document_chunks VECTOR_SEARCH."""
+    catalog = get_applicable_instruments(
+        scope_id=scope_id,
+        query=query,
+        include_gaps=True,
+        max_items=18,
+        language=language,
+    )
+    if not use_bigquery():
+        return {"catalog": catalog, "normative_chunks": []}
+
+    try:
+        from google import genai
+        from google.cloud import bigquery
+
+        emb_client = genai.Client(vertexai=True, project=PROJECT_ID, location=EMBED_LOCATION)
+        emb_resp = emb_client.models.embed_content(model=EMBED_MODEL, contents=query)
+        embeddings = getattr(emb_resp, "embeddings", None) or []
+        if not embeddings or not getattr(embeddings[0], "values", None):
+            return {"catalog": catalog, "normative_chunks": []}
+        query_vec = [float(x) for x in embeddings[0].values]
+
+        bq = bigquery.Client(project=PROJECT_ID, location=BQ_LOCATION)
+        sql = f"""
+        SELECT
+          base.chunk_id,
+          base.instrument_id,
+          base.instrument_name,
+          base.hierarchy_tier,
+          base.sector,
+          base.municipality_code,
+          base.effective_year,
+          base.status,
+          base.source_uri,
+          base.page_or_section,
+          base.chunk_text,
+          distance
+        FROM VECTOR_SEARCH(
+          TABLE {PROJECT_ID}.{BQ_DATASET}.planning_document_chunks,
+          'embedding',
+          (SELECT @qvec AS embedding),
+          top_k => @fetch_k,
+          distance_type => 'COSINE'
+        )
+        """
+        job_cfg = bigquery.QueryJobConfig(
+            query_parameters=[
+                bigquery.ArrayQueryParameter("qvec", "FLOAT64", query_vec),
+                bigquery.ScalarQueryParameter("fetch_k", "INT64", max(top_k * 10, 80)),
+            ]
+        )
+        rows = list(bq.query(sql, job_config=job_cfg).result(timeout=14.0))
+        muni_codes = set(catalog.get("municipality_codes") or [])
+        det_sectors = set(catalog.get("detected_sectors") or [])
+
+        candidates: list[dict[str, Any]] = []
+        for r in rows:
+            dist = float(getattr(r, "distance", 1.0) or 1.0)
+            muni = str(getattr(r, "municipality_code", "") or "")
+            sec = str(getattr(r, "sector", "") or "")
+            status = str(getattr(r, "status", "") or "")
+            boost = 0.0
+            if muni in muni_codes:
+                boost += 0.06
+            elif muni == "03":
+                boost += 0.02
+            if sec in det_sectors:
+                boost += 0.04
+            if status == "VIGENTE":
+                boost += 0.03
+
+            candidates.append(
+                {
+                    "chunk_id": getattr(r, "chunk_id", ""),
+                    "instrument_id": getattr(r, "instrument_id", ""),
+                    "instrument_name": getattr(r, "instrument_name", ""),
+                    "hierarchy_tier": int(getattr(r, "hierarchy_tier", 4) or 4),
+                    "sector": sec,
+                    "municipality_code": muni,
+                    "effective_year": getattr(r, "effective_year", None),
+                    "status": status,
+                    "source_uri": getattr(r, "source_uri", None),
+                    "page_or_section": getattr(r, "page_or_section", None),
+                    "distance": round(dist, 4),
+                    "chunk_text": (getattr(r, "chunk_text", "") or "").strip(),
+                    "_sort_score": dist - boost,
+                }
+            )
+        candidates.sort(key=lambda item: item["_sort_score"])
+
+        selected: list[dict[str, Any]] = []
+        overflow: list[dict[str, Any]] = []
+        per_inst: dict[str, int] = {}
+        for item in candidates:
+            iid = item["instrument_id"]
+            item.pop("_sort_score", None)
+            if per_inst.get(iid, 0) >= 3:
+                overflow.append(item)
+                continue
+            per_inst[iid] = per_inst.get(iid, 0) + 1
+            selected.append(item)
+            if len(selected) >= top_k:
+                break
+        if len(selected) < top_k and overflow:
+            selected.extend(overflow[: top_k - len(selected)])
+
+        return {"catalog": catalog, "normative_chunks": selected}
+    except Exception as exc:
+        logger.warning("Planning VECTOR_SEARCH failed cleanly: %s", exc)
+        return {"catalog": catalog, "normative_chunks": []}
 
 
 def retrieve_implan_loscabos_context(*, query: str = "", scope_id: str = "03") -> dict[str, Any]:
@@ -417,6 +543,8 @@ def _clean_doc_title(doc_id: Any, source_uri: Any = None, language: str = "es") 
     }
     if raw in known:
         return known[raw][1 if is_en else 0]
+    if raw in PLANNING_INSTRUMENTS_BY_ID:
+        return PLANNING_INSTRUMENTS_BY_ID[raw]["name"]
     low = raw.lower()
     if (
         raw.startswith("rs_")
@@ -437,14 +565,64 @@ def _clean_doc_title(doc_id: Any, source_uri: Any = None, language: str = "es") 
     return raw
 
 
+def _resolve_citation_source_uri(doc_id: str, raw_uri: Any = None, sector_or_type: str = "") -> str:
+    """H9: Guarantee every citation carries a non-null, verifiable URI or canonical institutional reference."""
+    uri = str(raw_uri or "").strip()
+    if uri:
+        return uri
+    inst = PLANNING_INSTRUMENTS_BY_ID.get(doc_id)
+    if inst and inst.get("source_uri"):
+        return str(inst["source_uri"])
+    low = f"{doc_id} {sector_or_type}".lower()
+    if any(k in low for k in ("conagua", "agua", "aquifer", "acuif", "hidr", "water")):
+        return "https://sigagis.conagua.gob.mx/"
+    if any(k in low for k in ("inegi", "censo", "ageb", "demog", "eic")):
+        return "https://www.inegi.org.mx/"
+    if any(k in low for k in ("poer", "anp", "conanp", "semarnat", "ecolog", "mangr", "ramsar")):
+        return "https://www.gob.mx/semarnat"
+    if any(k in low for k in ("cenace", "sener", "energ", "sibcs", "pladese", "pamrnt")):
+        return "https://www.cenace.gob.mx/"
+    if any(k in low for k in ("implan", "cabos", "pdu", "pmdu", "ordenamiento")):
+        return "https://panel.bcs2050.com/docs/normativa"
+    return f"https://bcs2050.com/records/{re.sub(r'[^a-zA-Z0-9._-]+', '-', doc_id).strip('-') or 'bcs2050'}"
+
+
 def _format_citations(
     rag_chunks: list[dict[str, Any]],
     implan_ctx: dict[str, Any],
+    planning_chunks: list[dict[str, Any]] | None = None,
     language: str = "es",
 ) -> list[dict[str, Any]]:
     is_en = language == "en"
     citations: list[dict[str, Any]] = []
     seen_chunks: set[str] = set()
+    for ch in planning_chunks or []:
+        cid = str(ch.get("chunk_id") or ch.get("instrument_id") or "")
+        if not cid or cid in seen_chunks:
+            continue
+        seen_chunks.add(cid)
+        raw_txt = str(ch.get("chunk_text") or "")
+        body_txt = re.sub(r"^\[Instrumento:[^\]]+\]\s*", "", raw_txt).strip()
+        excerpt = _sanitize_citation_text(body_txt, language=language)
+        if len(excerpt) > 220:
+            excerpt = excerpt[:217] + "..."
+        inst_id = str(ch.get("instrument_id") or "BCS2050-PLAN")
+        tier = ch.get("hierarchy_tier", 4)
+        sector = str(ch.get("sector") or "ordenamiento").upper()
+        citations.append(
+            {
+                "doc_id": inst_id,
+                "display_title": str(ch.get("instrument_name") or _clean_doc_title(inst_id, language=language)),
+                "chunk_id": cid,
+                "doc_type": f"TIER_{tier}_{sector}",
+                "municipality_code": ch.get("municipality_code"),
+                "source_uri": _resolve_citation_source_uri(inst_id, ch.get("source_uri"), sector),
+                "page_or_section": ch.get("page_or_section") or None,
+                "distance": ch.get("distance"),
+                "excerpt": excerpt,
+            }
+        )
+
     for ch in rag_chunks:
         cid = str(ch.get("chunk_id") or ch.get("doc_id") or "")
         if cid in seen_chunks:
@@ -462,7 +640,7 @@ def _format_citations(
                 "chunk_id": ch.get("chunk_id"),
                 "doc_type": ch.get("doc_type"),
                 "municipality_code": ch.get("municipality_code"),
-                "source_uri": None,
+                "source_uri": _resolve_citation_source_uri(raw_doc_id, ch.get("source_uri"), str(ch.get("doc_type") or "")),
                 "page_or_section": section or None,
                 "distance": ch.get("distance"),
                 "excerpt": excerpt,
@@ -518,7 +696,7 @@ def _prepare_strategist_state(
     muni_filter = None if multi_muni else _scope_to_municipality(scope_id)
     summary = load_summary()
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         f_sim = pool.submit(
             run_twin_simulation,
             scope_id=scope_id,
@@ -538,10 +716,21 @@ def _prepare_strategist_state(
             query=query,
             scope_id=scope_id,
         )
+        f_plan = pool.submit(
+            retrieve_planning_intelligence,
+            query=query,
+            scope_id=scope_id,
+            top_k=8,
+            language=lang,
+        )
         sim = f_sim.result()
         recs = f_recs.result()
         rag_chunks = f_rag.result()
         implan_ctx = f_implan.result()
+        plan_intel = f_plan.result()
+
+    plan_catalog = plan_intel.get("catalog") or {}
+    plan_chunks = list(plan_intel.get("normative_chunks") or [])
 
     goal_gap = compute_goal_gap(scope_id=scope_id, language=lang)
     baseline = answer_strategist_chat(
@@ -560,15 +749,18 @@ def _prepare_strategist_state(
         "spatial_store.sqlite_rtree",
         "metadata_catalog.kpi_reconciliation",
         "params_bcs2050",
+        "planning_catalog.hierarchy_v3",
     ]
     if map_action:
         tools_used.append("spatial_engine.aino_prompt_to_map")
     if rag_chunks:
         tools_used.append("bigquery.vector_search_rag")
+    if plan_chunks:
+        tools_used.append("bigquery.planning_instruments_rag")
     if implan_ctx.get("connected"):
         tools_used.append("bigquery.implan_los_cabos_v3")
 
-    citations = _format_citations(rag_chunks, implan_ctx, language=lang)
+    citations = _format_citations(rag_chunks, implan_ctx, planning_chunks=plan_chunks, language=lang)
     lineage = list(baseline.get("lineage") or [])
     if map_action:
         lineage.append(f"Spatial Filter: {map_action['title']} ({map_action['matched_count']} features)")
@@ -579,6 +771,19 @@ def _prepare_strategist_state(
             f"BigQuery Vector RAG ({len(rag_chunks)} chunks)"
             if lang == "en"
             else f"BigQuery VECTOR_SEARCH ({len(rag_chunks)} chunks · text-multilingual-embedding-002)"
+        )
+    cascade_count = len(plan_catalog.get("cascade") or [])
+    if plan_chunks:
+        lineage.append(
+            f"Normative Planning RAG ({len(plan_chunks)} chunks across {cascade_count} applicable instruments)"
+            if lang == "en"
+            else f"RAG Normativo Jerárquico ({len(plan_chunks)} fragmentos · {cascade_count} instrumentos aplicables)"
+        )
+    else:
+        lineage.append(
+            f"Hierarchical Planning Catalog ({cascade_count} applicable instruments)"
+            if lang == "en"
+            else f"Catálogo Normativo Jerárquico ({cascade_count} instrumentos aplicables)"
         )
     if implan_ctx.get("connected"):
         lineage.append(
@@ -608,6 +813,33 @@ def _prepare_strategist_state(
         compared_municipalities.append({"code": scope_id, **dict(muns[scope_id])})
 
     params_catalog = get_params_catalog(language=lang)
+
+    # H9: Live spatial layer summaries so Strategist never responds 'sin dato' for loaded hazard_atlas / coastal_ecosystems
+    bbox_scope = MUN_BBOXES.get(muni_filter or scope_id)
+    try:
+        haz_feats = load_layer_geojson("hazard_atlas").get("features") or []
+        if bbox_scope:
+            haz_feats = [f for f in haz_feats if _in_bbox(f, bbox_scope)]
+        haz_counts: dict[str, int] = {}
+        for f in haz_feats:
+            ht = str((f.get("properties") or {}).get("hazard_type") or "hazard")
+            haz_counts[ht] = haz_counts.get(ht, 0) + 1
+    except Exception:
+        haz_feats, haz_counts = [], {}
+
+    try:
+        eco_feats = load_layer_geojson("coastal_ecosystems").get("features") or []
+        eco_scoped = [f for f in eco_feats if _in_bbox(f, bbox_scope)] if bbox_scope else eco_feats
+        eco_counts: dict[str, dict[str, Any]] = {}
+        for f in eco_scoped:
+            ep = f.get("properties") or {}
+            et = str(ep.get("eco_type") or "coastal")
+            b = eco_counts.setdefault(et, {"count": 0, "area_ha": 0.0})
+            b["count"] += 1
+            b["area_ha"] = round(b["area_ha"] + float(ep.get("area_ha") or 0.0), 1)
+    except Exception:
+        eco_feats, eco_scoped, eco_counts = [], [], {}
+
     context_payload = {
         "scope": {
             "scope_id": scope_id,
@@ -616,6 +848,23 @@ def _prepare_strategist_state(
         },
         "compared_municipalities": compared_municipalities,
         "params_bcs2050": params_catalog,
+        "aquifer_canonical_balance": {
+            "scope_primary_aquifer": CANONICAL_MUNICIPAL_AQUIFER.get(muni_filter or scope_id),
+            "by_municipality_conagua_dof_2023": CANONICAL_MUNICIPAL_AQUIFER,
+            "state_totals_hm3_yr": CANONICAL_STATE_AQUIFER_TOTALS,
+        },
+        "loaded_layers_summary": {
+            "hazard_atlas": {
+                "total_polygons_loaded": len(haz_feats),
+                "breakdown_by_hazard_type": haz_counts,
+                "note": "Incluye flood_tr100 del Atlas IMPLAN Los Cabos cuando aplica a 03008/03; La Paz únicamente tiene polígono macro de cuenca ciclónica.",
+            },
+            "coastal_ecosystems": {
+                "statewide_polygons_total": len(eco_feats),
+                "scoped_polygons_count": len(eco_scoped),
+                "scoped_breakdown_by_eco_type": eco_counts,
+            },
+        },
         "spatial_map_visualization": (
             {
                 "intent": map_action["intent"],
@@ -689,6 +938,51 @@ def _prepare_strategist_state(
             }
             for c in rag_chunks[:4]
         ],
+        "planning_framework": {
+            "detected_sectors": plan_catalog.get("detected_sectors") or [],
+            "municipality_codes": plan_catalog.get("municipality_codes") or [],
+            "prelacion_rules": plan_catalog.get("prelacion_rules") or [],
+            "applicable_instruments_cascade": [
+                {
+                    "instrument_id": inst["instrument_id"],
+                    "name": inst["name"],
+                    "hierarchy_tier": inst["hierarchy_tier"],
+                    "tier_label": inst["tier_label"],
+                    "sector": inst["sector"],
+                    "scope_cvegeo": inst["scope_cvegeo"],
+                    "effective_year": inst["effective_year"],
+                    "status": inst["status"],
+                    "summary": inst["summary"],
+                    "prelacion_note": inst["prelacion_note"],
+                }
+                for inst in (plan_catalog.get("cascade") or [])[:16]
+            ],
+            "documentary_gaps": [
+                {
+                    "instrument_id": g["instrument_id"],
+                    "name": g["name"],
+                    "hierarchy_tier": g["hierarchy_tier"],
+                    "sector": g["sector"],
+                    "scope_cvegeo": g["scope_cvegeo"],
+                    "summary": g["summary"],
+                }
+                for g in (plan_catalog.get("gaps") or [])
+            ],
+            "normative_evidence_chunks": [
+                {
+                    "instrument_id": c["instrument_id"],
+                    "instrument_name": c["instrument_name"],
+                    "hierarchy_tier": c["hierarchy_tier"],
+                    "sector": c["sector"],
+                    "municipality_code": c["municipality_code"],
+                    "status": c["status"],
+                    "page_or_section": c.get("page_or_section"),
+                    "cosine_distance": c.get("distance"),
+                    "excerpt": re.sub(r"^\[Instrumento:[^\]]+\]\s*", "", c.get("chunk_text") or "")[:650],
+                }
+                for c in plan_chunks[:8]
+            ],
+        },
     }
 
     fallback_md = _build_grounded_fallback_markdown(
@@ -696,6 +990,8 @@ def _prepare_strategist_state(
         map_action=map_action,
         goal_gap=goal_gap,
         compared_municipalities=compared_municipalities,
+        plan_catalog=plan_catalog,
+        query=query,
         lang=lang,
     )
 
@@ -722,6 +1018,7 @@ def _prepare_strategist_state(
         "cited_locations": public_map_action.get("cited_locations") or [],
         "context_payload": context_payload,
         "rag_chunks": rag_chunks,
+        "plan_chunks": plan_chunks,
         "implan_ctx": implan_ctx,
         "tools_used": tools_used,
         "citations": citations,
@@ -736,6 +1033,8 @@ def _build_grounded_fallback_markdown(
     map_action: dict[str, Any] | None,
     goal_gap: dict[str, Any],
     compared_municipalities: list[dict[str, Any]] | None = None,
+    plan_catalog: dict[str, Any] | None = None,
+    query: str = "",
     lang: str,
 ) -> str:
     """Ensure deterministic responses satisfy quantitative A-04/A-05/G-04/G-10 checks offline or under Gemini errors."""
@@ -816,17 +1115,34 @@ def _build_grounded_fallback_markdown(
                     f"**Línea Base SIBCS y Desalación (`params_bcs2050`):** Meta SWRO `{desal_lps:.0f} l/s` requiere "
                     f"`{desal_mw:.2f} MW` {tag_mod} con CAPEX `{desal_cap:,.1f} MDP` (`5.20 MDP/lps` {tag_mod})."
                 )
-    elif map_action and map_action.get("intent") == "flood_hazard" and ctx.get("top_surge_agebs"):
+    elif map_action and map_action.get("intent") == "flood_hazard" and (ctx.get("top_surge_agebs") or ctx.get("breakdown_by_hazard_type")):
         tag_mod = "[MODELED]" if lang == "en" else "[MODELADO]"
         tag_of = "[OFFICIAL]" if lang == "en" else "[OFICIAL]"
-        surge_lines = "\n".join(
-            f"- **AGEB {r['ageb']} ({r['municipality']}):** `{float(r['surge_exposed_pct']):.1f}%` <6 m {tag_mod} · "
-            f"`{int(r['surge_exposed_buildings']):,}` {'buildings' if lang == 'en' else 'edificaciones'} {tag_of} · "
-            f"`{int(r['population_2025']):,}` {'res.' if lang == 'en' else 'hab.'} {tag_of}"
-            for r in ctx["top_surge_agebs"][:6]
+        bd_haz = ctx.get("breakdown_by_hazard_type") or {}
+        if bd_haz:
+            haz_txt = ", ".join(f"`{k}`: `{v}` polígonos" for k, v in sorted(bd_haz.items()))
+            parts.append(
+                (f"**Loaded Hazard Atlas Layers ({ctx.get('scope')}):** {haz_txt} {tag_of}" if lang == "en" else f"**Atlas de Riesgos Cargado ({ctx.get('scope')}):** {haz_txt} {tag_of}")
+            )
+        if ctx.get("top_surge_agebs"):
+            surge_lines = "\n".join(
+                f"- **AGEB {r['ageb']} ({r['municipality']}):** `{float(r['surge_exposed_pct']):.1f}%` <6 m {tag_mod} · "
+                f"`{int(r['surge_exposed_buildings']):,}` {'buildings (GLO-30)' if lang == 'en' else 'edificaciones (GLO-30)'} {tag_mod} · "
+                f"`{int(r['population_2025']):,}` {'res.' if lang == 'en' else 'hab.'} {tag_mod}"
+                for r in ctx["top_surge_agebs"][:6]
+            )
+            parts.append(
+                (f"**Top Coastal Storm-Surge AGEBs (<6 m ASL):**\n{surge_lines}" if lang == "en" else f"**Principales AGEBs Expuestos a Marea de Tormenta (<6 msnm):**\n{surge_lines}")
+            )
+    elif map_action and map_action.get("intent") == "coastal_ecosystems":
+        tag_of = "[OFFICIAL]" if lang == "en" else "[OFICIAL]"
+        eco_bd = ctx.get("breakdown_by_eco_type") or {}
+        eco_lines = "\n".join(
+            f"- **{k}:** `{v.get('count', 0)}` polígonos (`{float(v.get('area_ha') or 0):,.1f} ha`) {tag_of}"
+            for k, v in sorted(eco_bd.items())
         )
         parts.append(
-            (f"**Top Coastal Storm-Surge AGEBs (<6 m ASL):**\n{surge_lines}" if lang == "en" else f"**Principales AGEBs Expuestos a Marea de Tormenta (<6 msnm):**\n{surge_lines}")
+            f"**{'Coastal Ecosystems Loaded' if lang == 'en' else 'Ecosistemas Costeros Cargados'} ({ctx.get('scope')}):**\n{eco_lines}"
         )
     elif map_action and map_action.get("intent") in ("walkable_15m", "walkable_15m_deficit") and ctx.get("agebs"):
         tag_mod = "[MODELED]" if lang == "en" else "[MODELADO]"
@@ -860,6 +1176,25 @@ def _build_grounded_fallback_markdown(
     if raw_base:
         parts.append(raw_base)
 
+    q_low = (query or "").lower()
+    if plan_catalog and any(
+        tok in q_low
+        for tok in ("pmdu", "pdu", "poer", "poel", "pladese", "pamrnt", "pimus", "instrumento", "normativ", "marco legal", "planeacion", "planeación")
+    ):
+        cascade_items = (plan_catalog.get("cascade") or [])[:6]
+        gap_items = (plan_catalog.get("gaps") or [])[:3]
+        if cascade_items:
+            inst_lines = "\n".join(
+                f"- **[{inst['tier_label']} · {inst['status']}]** {inst['name']} (`{inst['instrument_id']}`)"
+                for inst in cascade_items
+            )
+            hdr_inst = "**Applicable Planning Framework (Hierarchy):**" if lang == "en" else "**Marco de Planeación Aplicable (Jerarquía):**"
+            parts.append(f"{hdr_inst}\n{inst_lines}")
+        if gap_items:
+            gap_lines = "\n".join(f"- {g['name']}: {g['summary']}" for g in gap_items)
+            hdr_gap = "**Explicit Documentary Gaps:**" if lang == "en" else "**Brechas Documentales Explícitas:**"
+            parts.append(f"{hdr_gap}\n{gap_lines}")
+
     body = "\n\n".join(parts)
     if lang == "en":
         return f"**[Deterministic Fallback · {baseline['scope_name']}]**\n\n{body}"
@@ -876,13 +1211,14 @@ def _build_system_instruction(lang: str) -> str:
         )
         + "MANDATORY GROUNDING RULES: "
         "1. Base every number, place, and factual claim strictly on the JSON context provided. NEVER invent figures or use off-catalog unit costs. ALWAYS compute SWRO energy (3.8 kWh/m³), SWRO CAPEX (5.20 MDP/lps), urban water dotación (240 L/hab/day), and household occupancy (3.1 hab/viv) from `params_bcs2050` in context. "
-        "2. PER-FIGURE LABELING (NON-NEGOTIABLE): Tag EVERY individual metric inline with [OFFICIAL] or [MODELED] (or [OFICIAL] / [MODELADO] in Spanish) right next to the number — never just once per paragraph. "
-        "3. MISSING DATA: If `mangrove_buffer_ha` says No data / Sin dato or any metric is null, report 'Sin dato' / 'No data' explicitly — NEVER output 0.0 as [OFFICIAL]. "
+        "2. PER-FIGURE LABELING (NON-NEGOTIABLE): Tag EVERY individual metric inline with [OFFICIAL] or [MODELED] (or [OFICIAL] / [MODELADO] in Spanish) right next to the number — never just once per paragraph. STRICTLY tag OpenBuildings 3D (396,823), Copernicus DEM <6m surge exposure, AGEB-level 2025 population disaggregation, and Open-Meteo weather as [MODELED] / [MODELADO], NEVER [OFICIAL]. Use `aquifer_canonical_balance` (e.g. La Paz = `0324` `-13.488 hm³/yr`, Santo Domingo = `0306` `-30.281 hm³/yr`, Cabo San Lucas = `0317` `-24.070 hm³/yr`, BCS 39 net = `-89.200 hm³/yr`). "
+        "3. LAYER COVERAGE & MISSING DATA: Check `loaded_layers_summary` BEFORE saying 'Sin dato'. `hazard_atlas` (`flood_tr100`, `storm_surge`, etc.) and `coastal_ecosystems` (955 polygons of mangroves, Ramsar, reefs, oases) ARE loaded — cite exact counts/breakdown if present; only say 'Sin dato' when that specific layer/municipality has 0 records or lacks parcel cadastral data. "
         "4. QUANTITATIVE HOUSING QUERIES: When `spatial_map_visualization.intent == 'infill_housing'`, list at least 5 AGEBs from `top_infill_agebs` with their exact home counts AND state the total water demand in hm³/yr and the dotación/hab-viv factors used. "
         "5. SPATIAL LAYER ALIGNMENT: When `spatial_map_visualization` is null, briefly note 'Sin capa para esta consulta' / 'No map layer for this query'. Otherwise summarize what layer was just activated on the 3D map. "
         "6. MULTI-MUNICIPALITY COMPARISONS: Whenever `compared_municipalities` contains 2 or more municipalities, ALWAYS compare every listed municipality using its exact metrics (`population_2025`, `city15_score`, `solar_mw`, `surge_exposed_buildings`, etc.) in a clean Markdown table — NEVER answer 'Sin dato' for metrics present in `compared_municipalities`. "
         "7. STORM SURGE / FLOOD QUERIES: When `spatial_map_visualization.details.top_surge_agebs` is present, cite at least 5 AGEBs with their exact `surge_exposed_pct` (%) and `surge_exposed_buildings`. "
-        "8. Keep the response concise and executive with clean Markdown headings, tables, and spaces between words."
+        "8. HIERARCHICAL PLANNING & REGULATORY INTELLIGENCE: For questions touching urban plans (PMDU/PDU/PSDU/PPDU), ecological zoning (POERBCS/POEL/ANP), energy (PLADESE/PAMRNT/PRODESEN), mobility/transport (SICT/PIMUS), water, waste/circular economy, or legal frameworks, ground your response in `planning_framework.applicable_instruments_cascade` and `planning_framework.normative_evidence_chunks`. Structure or cite by legal hierarchy (Federal → State → Subregional/ANP → Municipal), state each instrument's legal status (`VIGENTE`, `PROPUESTA_CONSULTA`, `APROBADO_SIN_BOGE`, `SUPERSEDIDO`), enforce precedence rules (`prelacion_rules`: e.g. POERBCS 2026 binds municipal plans; PLADESE supersedes PRODESEN; PMDs are administrative and do not zone land), cite page/section where available, and explicitly disclose any relevant gap from `planning_framework.documentary_gaps` without inventing missing plans. "
+        "9. Keep the response concise and executive with clean Markdown headings, tables, and spaces between words."
     )
 
 

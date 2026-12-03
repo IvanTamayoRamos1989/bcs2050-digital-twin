@@ -143,6 +143,32 @@ SOLAR_YIELD_KWH_PER_KWP_YR = float(PARAMS_BCS2050["solar_yield_kwh_per_kwp_yr"][
 SIBCS_MIN_RESERVE_MARGIN_PCT = float(PARAMS_BCS2050["sibcs_min_reserve_margin_pct"]["value"])
 SIBCS_SUBSTATION_ALERT_RATIO = float(PARAMS_BCS2050["sibcs_substation_alert_ratio"]["value"])
 
+# H2: Single Source of Truth CONAGUA DOF 2023 aquifer attribution per municipality & statewide
+CANONICAL_MUNICIPAL_AQUIFER: dict[str, dict[str, Any]] = {
+    "03001": {"code": "0306", "name": "SANTO DOMINGO", "dma_2023_hm3": -30.281, "depletion_rate_hm3_yr": -1.26},
+    "03002": {"code": "0303", "name": "SAN IGNACIO", "dma_2023_hm3": -3.128, "depletion_rate_hm3_yr": -0.28},
+    "03003": {"code": "0324", "name": "LA PAZ", "dma_2023_hm3": -13.488, "depletion_rate_hm3_yr": -0.37},
+    "03008": {"code": "0317", "name": "CABO SAN LUCAS", "dma_2023_hm3": -24.070, "depletion_rate_hm3_yr": -1.62},
+    "03009": {"code": "0329", "name": "SAN JUAN B. LONDO", "dma_2023_hm3": -2.577, "depletion_rate_hm3_yr": -0.12},
+}
+
+CANONICAL_STATE_AQUIFER_TOTALS: dict[str, Any] = {
+    "bcs_39_net_dma_hm3": -89.200,
+    "bcs_21_deficit_sum_hm3": -105.127,
+    "polygons_40_incl_0228_hm3": -79.493,
+    "source": "CONAGUA DOF 2023 (Acuerdo 653 acuíferos)",
+}
+
+
+def project_2050_demography(population_2025: float, persons_per_dwelling: float = PERSONS_PER_DWELLING) -> tuple[int, int, float]:
+    """Unified 2025->2050 demographic cohort baseline (+28.7% decelerated horizon) shared across all modules (H4)."""
+    pop = max(1, int(round(float(population_2025 or 0))))
+    new_people = max(1, round(pop * 0.287))
+    new_homes = max(1, round(new_people / max(1.5, float(persons_per_dwelling))))
+    # Equivalent initial annual growth rate such that 25 * annual_g * (1 - 0.18) == new_people
+    implied_annual_g = round(new_people / (25.0 * 0.82), 1)
+    return new_people, new_homes, implied_annual_g
+
 
 def desal_lps_to_mw(lps: float) -> float:
     """Convert SWRO desalination capacity (lps) to continuous electrical load (MW): lps * 3.6 * kWh/m³ / 1000."""

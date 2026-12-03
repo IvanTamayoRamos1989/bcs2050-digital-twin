@@ -5,9 +5,16 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-METADATA_GENERATED_UTC = "2026-11-24T09:30:00Z"
+METADATA_GENERATED_UTC = "2026-12-03T12:00:00Z"
+
+LABEL_CLASSIFICATION_RULE: dict[str, str] = {
+    "OFICIAL": "Dato publicado por autoridad competente (INEGI Censo/EIC, CONAGUA DOF 2023, CONANP, POERBCS BOGE, PMDU vigente) sin interpolación ni desagregación sintética.",
+    "MODELADO": "Estimación derivada, desagregación censal/AGEB, altura satelital (OpenBuildings 2.5D), tamizaje altimétrico DEM, pronóstico NWP (Open-Meteo) o proyección 2025–2050.",
+    "REFERENCIAL": "Inventario comunitario/abierto (OSM, OurAirports), parámetro de referencia técnica o matriz secundaria en tanto se homologa el catastro oficial municipal.",
+}
 
 CANONICAL_KPI_RECONCILIATION: dict[str, Any] = {
+    "label_rule": LABEL_CLASSIFICATION_RULE,
     "state": {
         "scope_id": "03",
         "name": "Baja California Sur",
@@ -18,6 +25,9 @@ CANONICAL_KPI_RECONCILIATION: dict[str, Any] = {
         "aquifers_bcs_no_availability_count": 22,
         "aquifers_strict_deficit_count": 21,
         "aquifers_zero_availability_code": "0309",
+        "aquifers_bcs_39_net_dma_hm3": -89.200,
+        "aquifers_bcs_21_deficit_sum_hm3": -105.127,
+        "aquifers_40_incl_0228_dma_hm3": -79.493,
         "aquifers_transboundary_polygons": 40,
         "aquifers_transboundary_code": "0228",
         "bigquery_gold_views": [
@@ -772,8 +782,8 @@ TWIN_LOCAL_DATASET_RECORDS: list[dict[str, Any]] = [
         reference_date="2026-11-23",
         update_cadence="Estático (Actualización LiDAR)",
         crs="EPSG:4326 (Elevación vertical EGM2008)",
-        spatial_accuracy_note="Curvas de nivel a 10 m en zonas urbanas y 200 m regionales derivadas de Copernicus DEM.",
-        data_nature="OFFICIAL_INVENTORY",
+        spatial_accuracy_note="Curvas de nivel derivadas de Copernicus GLO-30 / 10m DEM [MODELADO].",
+        data_nature="MODELLED_ESTIMATE",
         license_spdx="CC-BY-4.0",
         attribution_text="Copernicus GLO-30 / 10m DEM · Foster + Partners RFI / BCS2050.",
         distribution_url="/api/twin/layer/topography_contours",
@@ -828,6 +838,7 @@ def build_iso19115_metadata_catalog() -> dict[str, Any]:
             "panel_v2_records": len(panel_records),
             "counts_by_data_nature": by_nature,
         },
+        "label_classification_rule": LABEL_CLASSIFICATION_RULE,
         "canonical_kpis": CANONICAL_KPI_RECONCILIATION,
         "records": all_records,
     }

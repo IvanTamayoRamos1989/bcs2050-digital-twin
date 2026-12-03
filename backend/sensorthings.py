@@ -139,11 +139,11 @@ SENSORS: dict[str, dict[str, Any]] = {
 }
 
 WEATHER_STATIONS_META: list[dict[str, Any]] = [
-    {"id": "weather-03003", "slug": "la_paz", "muni": "03003", "name": "SMN / Open-Meteo La Paz", "lat": 24.1426, "lon": -110.3128},
-    {"id": "weather-03008", "slug": "cabo_san_lucas", "muni": "03008", "name": "SMN / Open-Meteo Los Cabos", "lat": 22.8905, "lon": -109.9167},
-    {"id": "weather-03001", "slug": "ciudad_constitucion", "muni": "03001", "name": "SMN / Open-Meteo Comondú", "lat": 25.0322, "lon": -111.6703},
-    {"id": "weather-03009", "slug": "loreto", "muni": "03009", "name": "SMN / Open-Meteo Loreto", "lat": 26.0127, "lon": -111.3489},
-    {"id": "weather-03002", "slug": "santa_rosalia", "muni": "03002", "name": "SMN / Open-Meteo Mulegé", "lat": 27.3396, "lon": -112.2676},
+    {"id": "weather-03003", "slug": "la_paz", "muni": "03003", "name": "Open-Meteo NWP · La Paz (Referencial)", "lat": 24.1426, "lon": -110.3128},
+    {"id": "weather-03008", "slug": "cabo_san_lucas", "muni": "03008", "name": "Open-Meteo NWP · Los Cabos (Referencial)", "lat": 22.8905, "lon": -109.9167},
+    {"id": "weather-03001", "slug": "ciudad_constitucion", "muni": "03001", "name": "Open-Meteo NWP · Comondú (Referencial)", "lat": 25.0322, "lon": -111.6703},
+    {"id": "weather-03009", "slug": "loreto", "muni": "03009", "name": "Open-Meteo NWP · Loreto (Referencial)", "lat": 26.0127, "lon": -111.3489},
+    {"id": "weather-03002", "slug": "santa_rosalia", "muni": "03002", "name": "Open-Meteo NWP · Mulegé (Referencial)", "lat": 27.3396, "lon": -112.2676},
 ]
 
 AQUIFER_STATION_STUBS: list[dict[str, Any]] = [
@@ -151,7 +151,7 @@ AQUIFER_STATION_STUBS: list[dict[str, Any]] = [
     {"id": "conagua-0317", "code": "0317", "muni": "03008", "fallback_name": "Cabo San Lucas", "fallback_dma": -24.07, "lat": 22.90, "lon": -109.93},
     {"id": "conagua-0319", "code": "0319", "muni": "03008", "fallback_name": "San José del Cabo", "fallback_dma": -12.494, "lat": 23.06, "lon": -109.70},
     {"id": "conagua-0306", "code": "0306", "muni": "03001", "fallback_name": "Valle de Santo Domingo", "fallback_dma": -30.281, "lat": 25.02, "lon": -111.68},
-    {"id": "conagua-0308", "code": "0308", "muni": "03009", "fallback_name": "San Juan Bautista Londó", "fallback_dma": 4.157, "lat": 26.22, "lon": -111.46},
+    {"id": "conagua-0329", "code": "0329", "muni": "03009", "fallback_name": "San Juan Bautista Londó", "fallback_dma": -2.577, "lat": 26.22, "lon": -111.46},
 ]
 
 
@@ -304,8 +304,8 @@ def _build_registry(base_url: str) -> dict[str, Any]:
                 "category": "weather",
                 "municipality_code": st["muni"],
                 "feed_status": w_feed_status,
-                "origin": "OFICIAL / LIVE CACHE",
-                "source": "Open-Meteo API",
+                "origin": "MODELADO · Open-Meteo NWP (Tiempo Real)",
+                "source": "Open-Meteo NWP API",
             },
         )
         for suffix, prop_id, label, uname, usym, udef, val_key in [
@@ -407,8 +407,8 @@ def _build_registry(base_url: str) -> dict[str, Any]:
                 "aquifer_code": aq["code"],
                 "municipality_code": aq["muni"],
                 "exploitation_ratio_pct": exp_pct,
-                "feed_status": "LIVE",
-                "origin": "OFICIAL (CONAGUA DOF 2023)",
+                "feed_status": "ESTATICO_DOF_2023",
+                "origin": "OFICIAL ESTÁTICO (CONAGUA DOF 2023 — no es piezómetro en vivo)",
                 "source": "CONAGUA DOF 2023",
             },
         )

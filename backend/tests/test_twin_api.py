@@ -113,7 +113,8 @@ def test_simulation_goal_gap_recommendations_and_chat() -> None:
 
     arch = client.get("/api/twin/architecture")
     assert arch.status_code == 200
-    assert len(arch.json()["commercial_tiers"]) == 3
+    assert "commercial_tiers" not in arch.json()
+    assert len(arch.json()["top_opensource_engines"]) >= 5
 
     live = client.get("/api/twin/live/summary")
     assert live.status_code == 200
@@ -286,7 +287,12 @@ def test_public_client_config_endpoint(monkeypatch) -> None:
     monkeypatch.setenv("VITE_CESIUM_ION_TOKEN", "eyTestCesiumToken")
     monkeypatch.setenv("VITE_MAPTILER_KEY", "mtTestKey")
     monkeypatch.setenv("BCS2050_PLANNER_API_TOKENS", "super-secret-planner-token")
-    res = client.get("/api/twin/client-config")
+    anon_res = client.get("/api/twin/client-config")
+    assert anon_res.status_code == 200
+    assert anon_res.json().get("redacted") is True
+    assert "AIzaTestOnly123" not in str(anon_res.json())
+
+    res = client.get("/api/twin/client-config", headers={"Origin": "https://panel.bcs2050.com"})
     assert res.status_code == 200
     assert res.headers.get("cache-control") == "no-store"
     body = res.json()
@@ -316,7 +322,8 @@ def test_bilingual_english_endpoints_and_non_empty_contradictions() -> None:
 
     arch_en = client.get("/api/twin/architecture?language=en")
     assert arch_en.status_code == 200
-    assert "Immediate" in arch_en.json()["commercial_tiers"][0]["tier"]
+    assert "commercial_tiers" not in arch_en.json()
+    assert len(arch_en.json()["aec_bim_bridge"]) == 4
 
     gov_en = client.get("/api/twin/governance/summary?language=en")
     assert gov_en.status_code == 200

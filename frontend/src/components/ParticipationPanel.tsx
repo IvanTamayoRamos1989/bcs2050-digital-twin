@@ -84,9 +84,12 @@ export const ParticipationPanel: React.FC<Props> = ({
   if (!open) return null;
 
   const coords = pendingPinCoords || { lon: -110.3128, lat: 24.1564 };
+  const selectedPeriod = pmduPeriods.find((p) => p.id === pmduPeriod);
+  const isPeriodClosed = selectedPeriod?.status === "CLOSED_OFFICIAL";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isPeriodClosed) return;
     setSubmitting(true);
     setSubmitError(null);
     setSubmitNotice(null);
@@ -259,6 +262,29 @@ export const ParticipationPanel: React.FC<Props> = ({
                     </option>
                   ))}
                 </select>
+                {selectedPeriod && (
+                  <div
+                    role="status"
+                    className={`mt-2 rounded-xl px-3 py-2 text-[10.5px] leading-snug ${
+                      isPeriodClosed
+                        ? "bg-[#FF453A]/12 border border-[#FF453A]/35 text-[var(--hig-red)]"
+                        : "bg-[#FF9F0A]/12 border border-[#FF9F0A]/30 text-[var(--hig-amber)]"
+                    }`}
+                  >
+                    <span className="font-semibold">
+                      {isPeriodClosed
+                        ? isEn
+                          ? "Closed Official Consultation — Submissions Locked: "
+                          : "Consulta Oficial Cerrada — Sin Nuevos Pines: "
+                        : isEn
+                          ? "Demo Sandbox Mode (Non-Binding): "
+                          : "Buzón Demostrativo (No Vinculante): "}
+                    </span>
+                    <span className="text-[var(--hig-ink-2)]">
+                      {selectedPeriod.legal_note_es || selectedPeriod.window}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -510,12 +536,20 @@ export const ParticipationPanel: React.FC<Props> = ({
           <button
             type="submit"
             form="pmdu-pin-form"
-            disabled={submitting}
+            disabled={submitting || isPeriodClosed}
             className="hig-lift min-h-[44px] w-full rounded-full bg-[var(--hig-accent)] hover:bg-[var(--hig-accent-hover)] py-2.5 text-[12px] font-semibold text-white disabled:opacity-50 transition-colors cursor-pointer"
           >
-            {submitting
-              ? isEn ? "Submitting..." : "Enviando aporte..."
-              : isEn ? "Submit to PMDU Moderation Queue" : "Enviar Aporte a Consulta PMDU"}
+            {isPeriodClosed
+              ? isEn
+                ? "Official Period Closed (Read-Only)"
+                : "Consulta Oficial Cerrada (Solo Lectura)"
+              : submitting
+                ? isEn
+                  ? "Submitting..."
+                  : "Enviando aporte..."
+                : isEn
+                  ? "Submit to PMDU Moderation Queue"
+                  : "Enviar Aporte a Consulta PMDU"}
           </button>
         </div>
       </div>

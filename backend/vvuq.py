@@ -106,39 +106,41 @@ def compute_trajectory_vvuq(
 
     base_profile = load_profile_cached(scope_id, use_bigquery)
 
-    # Stress / Conservative bound (P10 outcome): +15% growth, -25% recharge / higher depletion, -15% execution
+    # Stress / Conservative bound (P10 outcome): +25% growth, -30% recharge / higher depletion, -22% execution
     prof_low = dict(base_profile)
-    prof_low["annual_pop_growth"] = float(base_profile.get("annual_pop_growth", 1500.0)) * 1.15
-    prof_low["depletion_rate_hm3_yr"] = float(base_profile.get("depletion_rate_hm3_yr", -0.45)) * 1.25
+    base_pop0 = int(base_profile.get("population", 100000))
+    base_ann = round((base_pop0 * 0.287) / (25.0 * 0.82), 1)
+    prof_low["_override_annual_pop_growth"] = base_ann * 1.25
+    prof_low["depletion_rate_hm3_yr"] = float(base_profile.get("depletion_rate_hm3_yr", -0.45)) * 1.35
     levers_low = ScenarioLevers.model_validate(
         {
             **levers,
-            "water_efficiency_target_pct": _clamp_lever(float(levers.get("water_efficiency_target_pct", 60)) * 0.88, 40.0, 90.0),
-            "ptar_reuse_target_pct": _clamp_lever(float(levers.get("ptar_reuse_target_pct", 20)) * 0.85, 5.0, 90.0),
-            "desalination_added_lps": _clamp_lever(float(levers.get("desalination_added_lps", 0)) * 0.85, 0.0, 800.0),
-            "infill_share_pct": _clamp_lever(float(levers.get("infill_share_pct", 30)) * 0.85, 5.0, 95.0),
-            "suds_coverage_pct": _clamp_lever(float(levers.get("suds_coverage_pct", 20)) * 0.85, 5.0, 98.0),
-            "distributed_solar_share_pct": _clamp_lever(float(levers.get("distributed_solar_share_pct", 15)) * 0.85, 2.0, 85.0),
-            "tourism_demand_multiplier": _clamp_lever(float(levers.get("tourism_demand_multiplier", 1.0)) * 1.12, 0.7, 2.2),
-            "climate_recharge_shock_pct": _clamp_lever(float(levers.get("climate_recharge_shock_pct", 0.0)) - 6.0, -35.0, 10.0),
+            "water_efficiency_target_pct": _clamp_lever(float(levers.get("water_efficiency_target_pct", 60)) * 0.80, 40.0, 90.0),
+            "ptar_reuse_target_pct": _clamp_lever(float(levers.get("ptar_reuse_target_pct", 20)) * 0.72, 5.0, 90.0),
+            "desalination_added_lps": _clamp_lever(float(levers.get("desalination_added_lps", 0)) * 0.70, 0.0, 800.0),
+            "infill_share_pct": _clamp_lever(float(levers.get("infill_share_pct", 30)) * 0.75, 5.0, 95.0),
+            "suds_coverage_pct": _clamp_lever(float(levers.get("suds_coverage_pct", 20)) * 0.75, 5.0, 98.0),
+            "distributed_solar_share_pct": _clamp_lever(float(levers.get("distributed_solar_share_pct", 15)) * 0.75, 2.0, 85.0),
+            "tourism_demand_multiplier": _clamp_lever(float(levers.get("tourism_demand_multiplier", 1.0)) * 1.22, 0.7, 2.2),
+            "climate_recharge_shock_pct": _clamp_lever(float(levers.get("climate_recharge_shock_pct", 0.0)) - 10.0, -35.0, 10.0),
         }
     )
 
-    # Favorable / High-Compliance bound (P90 outcome): -12% growth strain, +15% execution, gentler depletion
+    # Favorable / High-Compliance bound (P90 outcome): -18% growth strain, +20% execution, gentler depletion
     prof_high = dict(base_profile)
-    prof_high["annual_pop_growth"] = float(base_profile.get("annual_pop_growth", 1500.0)) * 0.88
-    prof_high["depletion_rate_hm3_yr"] = float(base_profile.get("depletion_rate_hm3_yr", -0.45)) * 0.75
+    prof_high["_override_annual_pop_growth"] = base_ann * 0.82
+    prof_high["depletion_rate_hm3_yr"] = float(base_profile.get("depletion_rate_hm3_yr", -0.45)) * 0.65
     levers_high = ScenarioLevers.model_validate(
         {
             **levers,
-            "water_efficiency_target_pct": _clamp_lever(float(levers.get("water_efficiency_target_pct", 60)) * 1.10, 40.0, 90.0),
-            "ptar_reuse_target_pct": _clamp_lever(float(levers.get("ptar_reuse_target_pct", 20)) * 1.15, 5.0, 92.0),
-            "desalination_added_lps": _clamp_lever(float(levers.get("desalination_added_lps", 0)) * 1.15, 0.0, 900.0),
-            "infill_share_pct": _clamp_lever(float(levers.get("infill_share_pct", 30)) * 1.12, 5.0, 95.0),
-            "suds_coverage_pct": _clamp_lever(float(levers.get("suds_coverage_pct", 20)) * 1.12, 5.0, 98.0),
-            "distributed_solar_share_pct": _clamp_lever(float(levers.get("distributed_solar_share_pct", 15)) * 1.15, 2.0, 85.0),
-            "tourism_demand_multiplier": _clamp_lever(float(levers.get("tourism_demand_multiplier", 1.0)) * 0.90, 0.65, 2.2),
-            "climate_recharge_shock_pct": _clamp_lever(float(levers.get("climate_recharge_shock_pct", 0.0)) + 4.0, -35.0, 12.0),
+            "water_efficiency_target_pct": _clamp_lever(float(levers.get("water_efficiency_target_pct", 60)) * 1.15, 40.0, 90.0),
+            "ptar_reuse_target_pct": _clamp_lever(float(levers.get("ptar_reuse_target_pct", 20)) * 1.20, 5.0, 92.0),
+            "desalination_added_lps": _clamp_lever(float(levers.get("desalination_added_lps", 0)) * 1.22, 0.0, 900.0),
+            "infill_share_pct": _clamp_lever(float(levers.get("infill_share_pct", 30)) * 1.18, 5.0, 95.0),
+            "suds_coverage_pct": _clamp_lever(float(levers.get("suds_coverage_pct", 20)) * 1.18, 5.0, 98.0),
+            "distributed_solar_share_pct": _clamp_lever(float(levers.get("distributed_solar_share_pct", 15)) * 1.22, 2.0, 85.0),
+            "tourism_demand_multiplier": _clamp_lever(float(levers.get("tourism_demand_multiplier", 1.0)) * 0.84, 0.65, 2.2),
+            "climate_recharge_shock_pct": _clamp_lever(float(levers.get("climate_recharge_shock_pct", 0.0)) + 5.0, -35.0, 12.0),
         }
     )
 
@@ -169,20 +171,23 @@ def compute_trajectory_vvuq(
         lo = low_map.get(yr, pt)
         hi = high_map.get(yr, pt)
 
+        progress = max(0.0, min(1.0, (float(yr) - 2025.0) / 25.0))
+        min_sdi_spread = max(1.0, 5.5 * progress)
         sdi_p50 = float(pt["sdi_score_100"])
-        sdi_lo = min(sdi_p50 - 0.8, float(lo["sdi_score_100"]), float(hi["sdi_score_100"]))
-        sdi_hi = max(sdi_p50 + 0.8, float(lo["sdi_score_100"]), float(hi["sdi_score_100"]))
+        sdi_lo = min(sdi_p50 - min_sdi_spread, float(lo["sdi_score_100"]), float(hi["sdi_score_100"]))
+        sdi_hi = max(sdi_p50 + min_sdi_spread, float(lo["sdi_score_100"]), float(hi["sdi_score_100"]))
         sdi_lo = max(0.0, round(sdi_lo, 1))
         sdi_hi = min(100.0, round(sdi_hi, 1))
 
         aq_p50 = float(pt["aquifer_effective_balance_hm3_yr"])
-        aq_spread = max(0.6, abs(aq_p50) * 0.14)
+        aq_spread = max(1.2, abs(aq_p50) * (0.14 + 0.10 * progress))
         aq_lo = round(min(aq_p50 - aq_spread, float(lo["aquifer_effective_balance_hm3_yr"]), float(hi["aquifer_effective_balance_hm3_yr"])), 2)
         aq_hi = round(max(aq_p50 + aq_spread, float(lo["aquifer_effective_balance_hm3_yr"]), float(hi["aquifer_effective_balance_hm3_yr"])), 2)
 
         sib_p50 = float(pt["sibcs_reserve_margin_pct"])
-        sib_lo = round(min(sib_p50 - 1.5, float(lo["sibcs_reserve_margin_pct"]), float(hi["sibcs_reserve_margin_pct"])), 1)
-        sib_hi = round(max(sib_p50 + 1.5, float(lo["sibcs_reserve_margin_pct"]), float(hi["sibcs_reserve_margin_pct"])), 1)
+        sib_spread = max(1.8, 4.5 * progress)
+        sib_lo = round(min(sib_p50 - sib_spread, float(lo["sibcs_reserve_margin_pct"]), float(hi["sibcs_reserve_margin_pct"])), 1)
+        sib_hi = round(max(sib_p50 + sib_spread, float(lo["sibcs_reserve_margin_pct"]), float(hi["sibcs_reserve_margin_pct"])), 1)
 
         band_fields = {
             "sdi_p10": sdi_lo,

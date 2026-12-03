@@ -57,8 +57,8 @@ COLLECTION_META: dict[str, dict[str, Any]] = {
         "itemType": "feature",
     },
     "zoning_parcels": {
-        "title": "Zonificación Secundaria CUS/COS (79,515 predios)",
-        "description": "Polígonos normativos armonizados PMDU con COS, CUS y niveles máximos.",
+        "title": "Zonificación Secundaria PMDU (79,515 polígonos — no es catastro predial)",
+        "description": "Polígonos normativos armonizados PMDU con COS, CUS y niveles máximos. Zonificación secundaria, no sustituye clave catastral oficial.",
         "itemType": "feature",
     },
     "agebs": {"title": "AGEBs City Science & Capacidad (1,155)", "description": "Polígonos censales calibrados 2025 con índices Aretian."},
@@ -121,7 +121,7 @@ COLLECTION_META: dict[str, dict[str, Any]] = {
         "description": "Real elevation contour lines derived from Copernicus DEM 30m/10m spanning 0 m coastal plains to 2,050 m Sierra de la Laguna.",
     },
     "records": {
-        "title": "Catálogo OGC API - Records (167 registros ISO 19115 + SPDX)",
+        "title": "Catálogo OGC API - Records (ISO 19115 + SPDX)",
         "description": "Metadatos buscables de las capas del Gemelo Digital y panel.bcs2050.com.",
         "itemType": "record",
     },
@@ -203,7 +203,11 @@ def _utc_iso() -> str:
 
 
 def _base_url(request: Request) -> str:
-    return str(request.base_url).rstrip("/") + PREFIX
+    raw = str(request.base_url).rstrip("/")
+    fwd_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    if fwd_proto == "https" and raw.startswith("http://"):
+        raw = "https://" + raw[7:]
+    return raw + PREFIX
 
 
 def _parse_bbox(bbox: str | None) -> tuple[float, float, float, float] | None:
@@ -368,6 +372,24 @@ def ogc_records_items(
         }
         for r in sliced
     ]
+    rec_links = [{"href": str(request.url), "rel": "self", "type": "application/geo+json"}]
+    if offset + len(features) < total:
+        rec_links.append(
+            {
+                "href": f"{base}/collections/records/items?limit={limit}&offset={offset + limit}",
+                "rel": "next",
+                "type": "application/geo+json",
+            }
+        )
+    if offset > 0:
+        prev_off = max(0, offset - limit)
+        rec_links.append(
+            {
+                "href": f"{base}/collections/records/items?limit={limit}&offset={prev_off}",
+                "rel": "prev",
+                "type": "application/geo+json",
+            }
+        )
     return JSONResponse(
         content={
             "type": "FeatureCollection",
@@ -375,7 +397,7 @@ def ogc_records_items(
             "numberReturned": len(features),
             "timeStamp": _utc_iso(),
             "features": features,
-            "links": [{"href": str(request.url), "rel": "self", "type": "application/geo+json"}],
+            "links": rec_links,
         },
         media_type="application/geo+json",
     )
@@ -410,6 +432,11 @@ def ogc_collection_items(
     offset: int = Query(default=0, ge=0),
     municipality_code: str | None = Query(default=None),
     city: str | None = Query(default=None),
+    ambito: str | None = Query(default=None),
+    hazard_type: str | None = Query(default=None),
+    eco_type: str | None = Query(default=None),
+    aquifer_code: str | None = Query(default=None),
+    land_use_category: str | None = Query(default=None),
 ) -> JSONResponse:
     if collection_id not in COLLECTION_META or collection_id == "records":
         raise HTTPException(status_code=404, detail=f"Unknown OGC feature collection '{collection_id}'")
@@ -418,19 +445,21 @@ def ogc_collection_items(
     base = _base_url(request)
 
     if collection_id == "buildings":
-        bx = parsed_bbox or (-110.33, 24.13, -110.29, 24.16)
+        bx = parsed_bbox or (-115.2, 22.8, -109.2, 28.1)
+        matched = SPATIAL_STORE.count_buildings(minx=bx[0], miny=bx[1], maxx=bx[2], maxy=bx[3], city=city)
         rows = SPATIAL_STORE.query_buildings(
-            minx=bx[0], miny=bx[1], maxx=bx[2], maxy=bx[3], city=city, limit=min(5000, limit + offset)
+            minx=bx[0], miny=bx[1], maxx=bx[2], maxy=bx[3], city=city, limit=limit, offset=offset
         )
-        sliced = rows[offset : offset + limit]
-        feats = [_building_to_geojson(r) for r in sliced]
-        matched = len(rows)
+        feats = [_building_to_geojson(r) for r in rows]
     elif collection_id == "zoning_parcels":
-        bx = parsed_bbox or (-110.33, 24.13, -110.29, 24.16)
-        rows = SPATIAL_STORE.query_zoning(minx=bx[0], miny=bx[1], maxx=bx[2], maxy=bx[3], limit=min(5000, limit + offset))
-        sliced = rows[offset : offset + limit]
-        feats = [_zoning_to_geojson(r) for r in sliced]
-        matched = len(rows)
+        bx = parsed_bbox or (-115.2, 22.8, -109.2, 28.1)
+        matched = SPATIAL_STORE.count_zoning(
+            minx=bx[0], miny=bx[1], maxx=bx[2], maxy=bx[3], land_use_category=land_use_category
+        )
+        rows = SPATIAL_STORE.query_zoning(
+            minx=bx[0], miny=bx[1], maxx=bx[2], maxy=bx[3], limit=limit, offset=offset, land_use_category=land_use_category
+        )
+        feats = [_zoning_to_geojson(r) for r in rows]
     else:
         fc = load_layer_geojson(collection_id)
         all_feats = fc.get("features") or []
@@ -439,6 +468,14 @@ def ogc_collection_items(
         for idx, feat in enumerate(all_feats):
             props = feat.get("properties") or {}
             if municipality_code and str(props.get("municipality_code") or props.get("mun_code") or "") != municipality_code:
+                continue
+            if ambito and str(props.get("ambito") or "").strip().lower() != ambito.strip().lower():
+                continue
+            if hazard_type and str(props.get("hazard_type") or "").strip().lower() != hazard_type.strip().lower():
+                continue
+            if eco_type and str(props.get("eco_type") or "").strip().lower() != eco_type.strip().lower():
+                continue
+            if aquifer_code and str(props.get("aquifer_code") or "").strip() != aquifer_code.strip():
                 continue
             if bbox_poly is not None:
                 try:
@@ -453,12 +490,34 @@ def ogc_collection_items(
         matched = len(filtered)
         feats = filtered[offset : offset + limit]
 
+    extra_qp = "".join(
+        f"&{k}={v}"
+        for k, v in (
+            ("bbox", bbox),
+            ("municipality_code", municipality_code),
+            ("city", city),
+            ("ambito", ambito),
+            ("hazard_type", hazard_type),
+            ("eco_type", eco_type),
+            ("aquifer_code", aquifer_code),
+            ("land_use_category", land_use_category),
+        )
+        if v
+    )
     links = [{"href": str(request.url), "rel": "self", "type": "application/geo+json"}]
     if offset + len(feats) < matched:
         links.append(
             {
-                "href": f"{base}/collections/{collection_id}/items?limit={limit}&offset={offset + limit}",
+                "href": f"{base}/collections/{collection_id}/items?limit={limit}&offset={offset + limit}{extra_qp}",
                 "rel": "next",
+                "type": "application/geo+json",
+            }
+        )
+    if offset > 0:
+        links.append(
+            {
+                "href": f"{base}/collections/{collection_id}/items?limit={limit}&offset={max(0, offset - limit)}{extra_qp}",
+                "rel": "prev",
                 "type": "application/geo+json",
             }
         )

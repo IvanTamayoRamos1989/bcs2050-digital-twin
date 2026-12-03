@@ -33,34 +33,38 @@ PMDU_CONSULTATION_PERIODS: list[dict[str, str]] = [
     {
         "id": "PMDU-LPZ-2026",
         "municipality_code": "03003",
-        "label_es": "Actualización PMDU La Paz 2026 (Consulta Abierta)",
-        "label_en": "La Paz PMDU 2026 Update (Open Consultation)",
-        "window": "2026-Q3 / Q4",
-        "status": "OPEN",
+        "label_es": "Actualización PMDU La Paz 2026 (Buzón Demostrativo)",
+        "label_en": "La Paz PMDU 2026 Update (Demo Sandbox)",
+        "window": "Buzón demostrativo · sin convocatoria oficial activa",
+        "status": "DEMO_SANDBOX",
+        "legal_note_es": "Modo demostrativo técnico; no sustituye convocatoria oficial de IMPLAN La Paz ni Cabildo.",
     },
     {
         "id": "PMDU-LCB-2026",
         "municipality_code": "03008",
-        "label_es": "PMDU Los Cabos 2040 · Corredor El Tezal / SJC",
-        "label_en": "Los Cabos PMDU 2040 · El Tezal / SJC Corridor",
-        "window": "2026-Q3 / Q4",
-        "status": "OPEN",
+        "label_es": "Programa Parcial El Tezal / PDU 2040 Los Cabos (Consulta Cerrada)",
+        "label_en": "El Tezal Partial Plan / Los Cabos PDU 2040 (Closed)",
+        "window": "12 nov – 2 dic 2026 (Cerrada)",
+        "status": "CLOSED_OFFICIAL",
+        "legal_note_es": "Consulta oficial de El Tezal cerrada (2 dic 2026). La 3ª Act. del PDU 2040 de Los Cabos fue rechazada por el Gobierno del Estado en 2025; rige PDU 2013.",
     },
     {
         "id": "PMDU-LOR-2026",
         "municipality_code": "03009",
-        "label_es": "PMDU Loreto & Nopoló Resiliente 2026",
-        "label_en": "Loreto & Nopoló Resilient PMDU 2026",
-        "window": "2026-Q4",
-        "status": "OPEN",
+        "label_es": "PMDU Loreto & Nopoló Resiliente (Buzón Demostrativo)",
+        "label_en": "Loreto & Nopoló Resilient PMDU (Demo Sandbox)",
+        "window": "Buzón demostrativo · sin convocatoria oficial activa",
+        "status": "DEMO_SANDBOX",
+        "legal_note_es": "Modo demostrativo técnico; no sustituye convocatoria oficial municipal.",
     },
     {
         "id": "POER-BCS-2026",
         "municipality_code": "03",
-        "label_es": "Ordenamiento Ecológico Regional POERBCS & Clima",
-        "label_en": "POERBCS Regional Ecological & Climate Plan",
-        "window": "2026-Q4",
-        "status": "OPEN",
+        "label_es": "Ordenamiento Ecológico Regional POERBCS (Referencia Técnica)",
+        "label_en": "POERBCS Regional Ecological Plan (Technical Reference)",
+        "window": "Buzón demostrativo · Decreto BOGE 2026",
+        "status": "DEMO_SANDBOX",
+        "legal_note_es": "Buzón de observaciones técnicas de referencia; no sustituye procedimiento oficial SEMARNAT/POER.",
     },
 ]
 
@@ -344,13 +348,20 @@ def list_citizen_pins(
     seed_pins = [p for p in filtered if p.get("seeded_example")]
     ordered = live_pins + seed_pins
 
+    moderation_mode = (
+        "enforced_token_rbac"
+        if get_planner_api_tokens()
+        else ("locked_no_tokens_configured" if require_auth_for_exports() else "open_demo_mode")
+    )
     return {
         "count": len(ordered),
         "approved_count": approved_count,
         "pending_count": pending_count,
         "include_pending": include_pending,
         "persistence_backend": backend,
-        "moderation_rbac_mode": "enforced_token_rbac" if get_planner_api_tokens() else "open_demo_mode",
+        "moderation_rbac_mode": moderation_mode,
+        "is_official_consultation": False,
+        "consultation_notice_es": "Portal de referencia demostrativa: no administra consultas legales oficiales de IMPLAN. La consulta El Tezal cerró el 2 dic 2026 y la 3ª Act. PDU Los Cabos 2040 fue rechazada en 2025.",
         "pmdu_periods": PMDU_CONSULTATION_PERIODS,
         "categories": PARTICIPATION_CATEGORIES,
         "privacy_notice_es": "Sin datos personales (LGPDPPSO): correos, teléfonos y CURP/RFC se redactan automáticamente; cada aporte entra en cola de moderación PMDU.",
@@ -380,6 +391,11 @@ def create_citizen_pin(
         raise ValueError(f"Unsupported category '{category}'. Expected one of: {sorted(VALID_CATEGORIES)}")
     if pmdu_period not in VALID_PERIOD_IDS:
         raise ValueError(f"Unsupported PMDU period '{pmdu_period}'. Expected one of: {sorted(VALID_PERIOD_IDS)}")
+    period_meta = next((p for p in PMDU_CONSULTATION_PERIODS if p["id"] == pmdu_period), {})
+    if period_meta.get("status") == "CLOSED_OFFICIAL":
+        raise ValueError(
+            f"El periodo oficial '{pmdu_period}' ({period_meta.get('window', '')}) se encuentra cerrado; no se admiten nuevas aportaciones."
+        )
 
     clean_title, red_title = sanitize_and_redact_text(title)
     clean_comment, red_comment = sanitize_and_redact_text(comment)
@@ -585,6 +601,7 @@ def get_governance_summary(language: str = "es") -> dict[str, Any]:
         "technical_controls": {
             "tier2_export_rbac_enabled": require_auth_for_exports(),
             "planner_rbac_tokens_configured": bool(get_planner_api_tokens()),
+            "planner_rbac_enforced": bool(require_auth_for_exports() and get_planner_api_tokens()),
             "ageb_h3_public_aggregation": True,
             "participation_pii_auto_redaction": True,
             "participation_pre_moderation": True,

@@ -18,6 +18,7 @@ import {
   MapPin,
   Navigation,
   Pin,
+  Printer,
   RotateCcw,
   Route,
   ShieldAlert,
@@ -53,12 +54,15 @@ import type {
   OgcPhysicsProcessId,
   OverviewResponse,
   PhysicsRunEntry,
+  PreDictamenRequest,
+  PreDictamenResponse,
   PriorityActionCard,
   RecommendationsResponse,
   ScenarioOptimizeResponse,
   SimulationResponse,
   TrackedTarget,
 } from "../types/twin";
+import { TwinAPI } from "../api/client";
 import {
   fmtCurrencyMdp,
   fmtNumber,
@@ -155,8 +159,8 @@ const PHASE_TABS: { id: AretianPhase; labelEs: string; labelEn: string }[] = [
 ];
 
 const SCENARIO_PRESETS = [
+  { id: "BAU_TENDENCIAL", labelEs: "BAU Tendencial (Base)", labelEn: "BAU Baseline", badgeEs: "Base", badgeEn: "Baseline", badgeCls: "text-[var(--hig-amber)]" },
   { id: "COMPACT_SUSTAINABLE_2050", labelEs: "Compacta 15-Min", labelEn: "Compact 15-Min", badgeEs: "Óptima", badgeEn: "Optimal", badgeCls: "text-[var(--hig-green)]" },
-  { id: "BAU_TENDENCIAL", labelEs: "BAU Tendencial", labelEn: "BAU Baseline", badgeEs: "Riesgo", badgeEn: "Risk", badgeCls: "text-[var(--hig-amber)]" },
   { id: "HIGH_GROWTH_TOURISM_STRESS", labelEs: "Auge Turístico +65%", labelEn: "Tourism Boom +65%", badgeEs: "Estrés", badgeEn: "Stress", badgeCls: "text-[var(--hig-red)]" },
   { id: "CLIMATE_SHOCK_IPCC_SSP585", labelEs: "Choque IPCC SSP5-8.5", labelEn: "IPCC SSP5-8.5 Shock", badgeEs: "Clima", badgeEn: "Climate", badgeCls: "text-[var(--hig-cyan)]" },
 ];
@@ -252,10 +256,26 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
   const isEn = language === "en";
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const scenarioKpiRef = useRef<HTMLDivElement | null>(null);
-  const [scenarioTab, setScenarioTab] = useState<"best_practices" | "canonical">("best_practices");
   const [showAdvancedLevers, setShowAdvancedLevers] = useState<boolean>(false);
   const [confirmLoadLeversOpen, setConfirmLoadLeversOpen] = useState<boolean>(false);
   const [confirmExportOpen, setConfirmExportOpen] = useState<boolean>(false);
+
+  // Nivel A #3: Point-level Pre-Dictamen form state
+  const [pdProjectName, setPdProjectName] = useState<string>("Proyecto Urbano Municipal");
+  const [pdUse, setPdUse] = useState<PreDictamenRequest["uso_propuesto"]>("habitacional");
+  const [pdLotM2, setPdLotM2] = useState<number>(500);
+  const [pdDesplanteM2, setPdDesplanteM2] = useState<number>(250);
+  const [pdConstM2, setPdConstM2] = useState<number>(500);
+  const [pdLevels, setPdLevels] = useState<number>(2);
+  const [pdDwellings, setPdDwellings] = useState<number>(4);
+  const [pdLoading, setPdLoading] = useState<boolean>(false);
+  const [pdError, setPdError] = useState<string | null>(null);
+  const [pdResult, setPdResult] = useState<PreDictamenResponse | null>(null);
+
+  useEffect(() => {
+    setPdResult(null);
+    setPdError(null);
+  }, [inspection?.coordinates?.lon, inspection?.coordinates?.lat]);
 
   useEffect(() => {
     if (inspection && phase === "diagnostics") {
@@ -547,7 +567,7 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                     </div>
                     <p className="text-[10.5px] text-[var(--hig-ink-2)]">
                       {isEn ? "2025 Pop" : "Pob 2025"}: {fmtNumber(Number(inspection.ageb.pobtot_2025_eic_calibrated || 0), language)}{" "}
-                      {isEn ? "res" : "hab"} [{isEn ? "OFFICIAL" : "OFICIAL"}] · Infill: +{fmtNumber(Number(inspection.ageb.infill_homes_potential || 0), language)}{" "}
+                      {isEn ? "res" : "hab"} [{isEn ? "MODELED" : "MODELADO"}] · Infill: +{fmtNumber(Number(inspection.ageb.infill_homes_potential || 0), language)}{" "}
                       {isEn ? "homes" : "viv"} [{isEn ? "MODELED" : "MODELADO"}] · Solar: {fmtNumber(Number(inspection.ageb.solar_mw || 0), language, 1)} MW
                     </p>
                     {Boolean(inspection.ageb.infill_note || inspection.ageb.infill_formula) && (
@@ -602,15 +622,244 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
 
                 {inspection.zoning && (() => {
                   const z = humanizeZoning(inspection.zoning.category, inspection.zoning.land_use_code, isEn);
+                  const zm = inspection.zoning_matrix;
                   return (
-                    <div className="rounded-xl bg-[var(--hig-pill-bg)] p-2.5 text-[11px] text-[var(--hig-ink-2)]">
-                      <span className="font-semibold text-[var(--hig-amber)]">{isEn ? "Zoning:" : "Zonificación:"}</span>{" "}
-                      {z.categoryLabel} ({z.codeLabel}) · COS{" "}
-                      {String(inspection.zoning.cos_max ?? (isEn ? "N/A" : "N/D"))} / CUS{" "}
-                      {String(inspection.zoning.cus_max ?? (isEn ? "N/A" : "N/D"))}
+                    <div className="rounded-xl bg-[var(--hig-pill-bg)] p-2.5 text-[11px] text-[var(--hig-ink-2)] space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--hig-amber)]">
+                          {isEn ? "Secondary Zoning:" : "Zonificación Secundaria:"} {z.categoryLabel} ({z.codeLabel})
+                        </span>
+                        {zm?.instrument?.legal_status && (
+                          <span className="rounded-full bg-[#30D158]/15 px-2 py-0.5 font-mono-num text-[9px] font-semibold text-[var(--hig-green)] shrink-0">
+                            {zm.instrument.legal_status}
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-mono-num text-[10.5px]">
+                        COS {String(zm?.cos_max ?? inspection.zoning.cos_max ?? (isEn ? "N/A" : "N/D"))} · CUS{" "}
+                        {String(zm?.cus_max ?? inspection.zoning.cus_max ?? (isEn ? "N/A" : "N/D"))}
+                        {zm?.max_levels ? ` · ${zm.max_levels} ${isEn ? "levels" : "niveles"}` : ""}
+                        {zm?.min_lot_m2 ? ` · ${isEn ? "Min lot" : "Lote mín."} ${zm.min_lot_m2} m²` : ""}
+                      </p>
+                      {zm?.instrument && (
+                        <p className="text-[10px] text-[var(--hig-ink-3)] leading-snug">
+                          {zm.instrument.instrument_name} ({zm.instrument.boge_date})
+                          {zm.instrument.pending_note ? ` · ${zm.instrument.pending_note}` : ""}
+                        </p>
+                      )}
+                      <p className="text-[9.5px] italic text-[var(--hig-ink-3)]">
+                        {isEn
+                          ? "Reference PMDU zoning polygon (does not substitute municipal cadastral key)."
+                          : "Polígono PMDU de referencia (no sustituye clave catastral ni alineamiento oficial)."}
+                      </p>
                     </div>
                   );
                 })()}
+
+                {/* Nivel A #3: Interactive Predio-Level Pre-Dictamen Module */}
+                <details className="rounded-xl bg-[var(--hig-pill-bg)] border border-[var(--hig-border)] p-2.5 text-[11px]">
+                  <summary className="cursor-pointer font-semibold text-[var(--hig-accent)] select-none flex items-center justify-between gap-2">
+                    <span>
+                      {isEn
+                        ? "Site Pre-Dictamen Evaluation (6 Statutory Gates)"
+                        : "Pre-Dictamen Técnico por Predio (6 Filtros)"}
+                    </span>
+                    <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">PMDU · CONAGUA · SIBCS</span>
+                  </summary>
+                  <div className="mt-2.5 space-y-2 border-t border-[var(--hig-divider)] pt-2">
+                    <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                      <label className="col-span-2 space-y-0.5">
+                        <span className="text-[var(--hig-ink-2)]">{isEn ? "Project Title" : "Nombre del Proyecto"}</span>
+                        <input
+                          type="text"
+                          value={pdProjectName}
+                          onChange={(e) => setPdProjectName(e.target.value)}
+                          className="ios-input w-full rounded-lg px-2 py-1 text-[10.5px]"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[var(--hig-ink-2)]">{isEn ? "Proposed Use" : "Uso Propuesto"}</span>
+                        <select
+                          value={pdUse}
+                          onChange={(e) => setPdUse(e.target.value as PreDictamenRequest["uso_propuesto"])}
+                          className="ios-input w-full rounded-lg px-2 py-1 text-[10.5px]"
+                        >
+                          <option value="habitacional">{isEn ? "Residential" : "Habitacional"}</option>
+                          <option value="mixto">{isEn ? "Mixed Use" : "Mixto"}</option>
+                          <option value="comercial">{isEn ? "Commercial" : "Comercial"}</option>
+                          <option value="turistico">{isEn ? "Tourism" : "Turístico"}</option>
+                          <option value="equipamiento">{isEn ? "Public Facility" : "Equipamiento"}</option>
+                          <option value="industrial">{isEn ? "Industrial" : "Industrial"}</option>
+                        </select>
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[var(--hig-ink-2)]">{isEn ? "Lot Area (m²)" : "Superficie Predio (m²)"}</span>
+                        <input
+                          type="number"
+                          min={20}
+                          value={pdLotM2}
+                          onChange={(e) => setPdLotM2(Math.max(20, Number(e.target.value) || 20))}
+                          className="ios-input w-full rounded-lg px-2 py-1 text-[10.5px] font-mono-num"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[var(--hig-ink-2)]">{isEn ? "Footprint (m²)" : "Desplante (m²)"}</span>
+                        <input
+                          type="number"
+                          min={10}
+                          value={pdDesplanteM2}
+                          onChange={(e) => setPdDesplanteM2(Math.max(10, Number(e.target.value) || 10))}
+                          className="ios-input w-full rounded-lg px-2 py-1 text-[10.5px] font-mono-num"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[var(--hig-ink-2)]">{isEn ? "Built GFA (m²)" : "Construcción (m²)"}</span>
+                        <input
+                          type="number"
+                          min={10}
+                          value={pdConstM2}
+                          onChange={(e) => setPdConstM2(Math.max(10, Number(e.target.value) || 10))}
+                          className="ios-input w-full rounded-lg px-2 py-1 text-[10.5px] font-mono-num"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[var(--hig-ink-2)]">{isEn ? "Levels" : "Niveles"}</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={30}
+                          value={pdLevels}
+                          onChange={(e) => setPdLevels(Math.max(1, Number(e.target.value) || 1))}
+                          className="ios-input w-full rounded-lg px-2 py-1 text-[10.5px] font-mono-num"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[var(--hig-ink-2)]">{isEn ? "Dwellings" : "Viviendas"}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={pdDwellings}
+                          onChange={(e) => setPdDwellings(Math.max(0, Number(e.target.value) || 0))}
+                          className="ios-input w-full rounded-lg px-2 py-1 text-[10.5px] font-mono-num"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        disabled={pdLoading}
+                        onClick={async () => {
+                          setPdLoading(true);
+                          setPdError(null);
+                          try {
+                            const res = await TwinAPI.runPreDictamen({
+                              lon: inspection.coordinates.lon,
+                              lat: inspection.coordinates.lat,
+                              proyecto_nombre: pdProjectName.trim() || "Proyecto Urbano Municipal",
+                              uso_propuesto: pdUse,
+                              superficie_predio_m2: pdLotM2,
+                              superficie_desplante_m2: pdDesplanteM2,
+                              superficie_construccion_m2: pdConstM2,
+                              niveles_propuestos: pdLevels,
+                              viviendas_propuestas: pdDwellings,
+                              language,
+                            });
+                            setPdResult(res);
+                          } catch (err) {
+                            setPdError(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setPdLoading(false);
+                          }
+                        }}
+                        className="flex-1 rounded-full bg-[var(--hig-accent)] px-3 py-1.5 text-[10.5px] font-semibold text-white hover:bg-[var(--hig-accent-hover)] disabled:opacity-50 cursor-pointer"
+                      >
+                        {pdLoading
+                          ? isEn
+                            ? "Evaluating..."
+                            : "Evaluando..."
+                          : isEn
+                            ? "Evaluate Pre-Dictamen"
+                            : "Evaluar Pre-Dictamen"}
+                      </button>
+                      {pdResult && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            TwinAPI.openPreDictamenHtml({
+                              lon: inspection.coordinates.lon,
+                              lat: inspection.coordinates.lat,
+                              proyecto_nombre: pdProjectName.trim() || "Proyecto Urbano Municipal",
+                              uso_propuesto: pdUse,
+                              superficie_predio_m2: pdLotM2,
+                              superficie_desplante_m2: pdDesplanteM2,
+                              superficie_construccion_m2: pdConstM2,
+                              niveles_propuestos: pdLevels,
+                              viviendas_propuestas: pdDwellings,
+                              language,
+                            }).catch((err) => setPdError(err instanceof Error ? err.message : String(err)));
+                          }}
+                          className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-hover)] px-3 py-1.5 text-[10.5px] font-semibold text-[var(--hig-ink)] cursor-pointer"
+                        >
+                          <Printer className="h-3 w-3" aria-hidden="true" />
+                          <span>{isEn ? "Print / PDF" : "Imprimir / PDF"}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {pdError && (
+                      <p className="text-[10px] text-[var(--hig-red)] font-medium">{pdError}</p>
+                    )}
+
+                    {pdResult && (
+                      <div className="space-y-1.5 pt-1 border-t border-[var(--hig-divider)]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                              pdResult.verdict === "PRE_FACTIBLE"
+                                ? "bg-[#30D158]/20 text-[var(--hig-green)]"
+                                : pdResult.verdict === "NO_FACTIBLE"
+                                  ? "bg-[#FF453A]/20 text-[var(--hig-red)]"
+                                  : "bg-[#FF9F0A]/20 text-[var(--hig-amber)]"
+                            }`}
+                          >
+                            {pdResult.verdict}
+                          </span>
+                          <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">
+                            {pdResult.audit.folio_hash}
+                          </span>
+                        </div>
+                        <div className="space-y-1">
+                          {pdResult.gates.map((g) => (
+                            <div
+                              key={g.id}
+                              className="rounded-lg bg-black/[0.035] dark:bg-white/[0.04] px-2 py-1 text-[10px]"
+                            >
+                              <div className="flex items-center justify-between gap-1 font-semibold">
+                                <span className="text-[var(--hig-ink)]">{g.label}</span>
+                                <span
+                                  className={
+                                    g.status === "CUMPLE"
+                                      ? "text-[var(--hig-green)]"
+                                      : g.status === "NO_CUMPLE"
+                                        ? "text-[var(--hig-red)]"
+                                        : "text-[var(--hig-amber)]"
+                                  }
+                                >
+                                  {g.status}
+                                </span>
+                              </div>
+                              <p className="text-[var(--hig-ink-2)] leading-snug mt-0.5">{g.detail}</p>
+                            </div>
+                          ))}
+                        </div>
+                        <p className="text-[9px] text-[var(--hig-ink-3)] leading-snug">
+                          {pdResult.audit.disclaimer}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </details>
 
                 <div className="rounded-xl bg-[var(--hig-pill-bg)] p-2.5 text-[11px] space-y-1">
                   {inspection.aquifer && (
@@ -714,17 +963,18 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
               </div>
               <div className="hig-content-group rounded-2xl p-3">
                 <p className="text-[10.5px] font-medium text-[var(--hig-ink-2)]">
-                  {isEn ? "3D Buildings (Urban AGEBs) · Pop." : "Edificios 3D (AGEBs urbanos) · Pob."}
+                  {isEn ? "Population (INEGI EIC 2025) · 3D Roofs" : "Población (EIC 2025) · Techos 3D"}
                 </p>
-                <p className="font-mono-num mt-1 text-[15px] font-semibold tracking-tight text-[var(--hig-ink)]">
-                  {fmtNumber(activeStats.buildings, language)}{" "}
-                  <span className="text-[9px] font-semibold text-[var(--hig-cyan)]">[{isEn ? "OFFICIAL" : "OFICIAL"}]</span>
+                <p className="font-mono-num mt-1 text-[17px] font-semibold tracking-tight text-[var(--hig-ink)]">
+                  {fmtNumber(activeStats.pop, language)}{" "}
+                  <span className="text-[9px] font-semibold text-[var(--hig-green)]">[{isEn ? "OFFICIAL" : "OFICIAL"}]</span>
                 </p>
-                <p className="font-mono-num mt-0.5 text-[10px] text-[var(--hig-green)]">
-                  {fmtNumber(activeStats.popOfficial2020, language)} INEGI 2020 [{isEn ? "OFFICIAL" : "OFICIAL"}]
+                <p className="font-mono-num mt-0.5 text-[9.5px] text-[var(--hig-ink-3)]">
+                  {isEn ? "2020 Census:" : "Censo 2020:"} {fmtNumber(activeStats.popOfficial2020, language)}
                 </p>
-                <p className="font-mono-num text-[10px] text-[var(--hig-cyan)]">
-                  {fmtNumber(activeStats.pop, language)} {isEn ? "2025 Proj. (EIC/CONAPO)" : "Proy. 2025 (EIC/CONAPO)"}
+                <p className="font-mono-num mt-0.5 text-[10px] text-[var(--hig-cyan)]">
+                  {fmtNumber(activeStats.buildings, language)} {isEn ? "3D bldgs" : "edif. 3D"}{" "}
+                  <span className="text-[8.5px]">[{isEn ? "MODELED" : "MODELADO"}]</span>
                 </p>
               </div>
               <div className="hig-content-group rounded-2xl p-3">
@@ -1244,92 +1494,84 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
               </div>
             )}
 
-            {/* Scenario Source Switcher: Global Best Practices vs Canonical BCS */}
-            <div className="ios-segmented grid grid-cols-2 gap-1">
-              <button
-                type="button"
-                onClick={() => setScenarioTab("best_practices")}
-                className={`rounded-full py-1.5 min-h-[34px] max-sm:min-h-[44px] text-[10.5px] font-semibold transition-all cursor-pointer ${
-                  scenarioTab === "best_practices" ? "ios-segment-active" : "text-[var(--hig-ink-2)]"
-                }`}
-              >
-                {isEn ? "Best Practices (6)" : "Mejores Prácticas (6)"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setScenarioTab("canonical")}
-                className={`rounded-full py-1.5 min-h-[34px] max-sm:min-h-[44px] text-[10.5px] font-semibold transition-all cursor-pointer ${
-                  scenarioTab === "canonical" ? "ios-segment-active" : "text-[var(--hig-ink-2)]"
-                }`}
-              >
-                {isEn ? "BCS Canonical (4)" : "Canónicos BCS (4)"}
-              </button>
+            {/* Canonical BCS Scenarios (BAU Baseline leads by default) */}
+            <div className="grid grid-cols-2 gap-2">
+              {SCENARIO_PRESETS.map((sc) => {
+                const active = !activePlaybookId && scenarioName === sc.id;
+                return (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectScenario(sc.id);
+                      window.setTimeout(() => scenarioKpiRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 140);
+                    }}
+                    className={`rounded-2xl p-2.5 text-left transition-all cursor-pointer min-h-[52px] ${
+                      active
+                        ? "bg-[var(--hig-accent)]/18 ring-1 ring-[var(--hig-accent)] text-[var(--hig-ink)]"
+                        : "hig-content-group text-[var(--hig-ink-2)] hover:bg-[var(--hig-pill-bg)]"
+                    }`}
+                  >
+                    <span className={`text-[10px] font-semibold uppercase tracking-wide ${sc.badgeCls}`}>
+                      {isEn ? sc.badgeEn : sc.badgeEs}
+                    </span>
+                    <p className="text-[11.5px] font-semibold leading-tight mt-0.5 text-[var(--hig-ink)]">
+                      {isEn ? sc.labelEn : sc.labelEs}
+                    </p>
+                  </button>
+                );
+              })}
             </div>
 
-            {scenarioTab === "best_practices" && bestPractices ? (
-              <div className="grid grid-cols-2 gap-2">
-                {bestPractices.playbooks.map((pb) => {
-                  const active = activePlaybookId === pb.id;
-                  return (
-                    <button
-                      key={pb.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectPlaybook?.(pb.id);
-                        window.setTimeout(() => scenarioKpiRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 140);
-                      }}
-                      className={`rounded-2xl p-2.5 text-left transition-all cursor-pointer min-h-[58px] ${
-                        active
-                          ? "bg-[var(--hig-accent)]/18 ring-1 ring-[var(--hig-accent)] text-[var(--hig-ink)]"
-                          : "hig-content-group text-[var(--hig-ink-2)] hover:bg-[var(--hig-pill-bg)]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-[9.5px] font-semibold uppercase tracking-wide text-[var(--hig-accent)] truncate">
-                          {pb.doctrine_tag}
-                        </span>
-                        {pb.clamped_count > 0 && (
-                          <span className="rounded-full bg-[#FF9F0A]/18 px-1.5 py-0.5 font-mono-num text-[8.5px] font-semibold text-[var(--hig-amber)] shrink-0">
-                            {pb.clamped_count} {isEn ? "cap" : "tope"}
+            {/* Section 5: International Precedents Library (Collapsed out of main municipal workflow) */}
+            {bestPractices && bestPractices.playbooks.length > 0 && (
+              <details className="hig-content-group rounded-2xl p-2.5">
+                <summary className="cursor-pointer select-none text-[11px] font-semibold text-[var(--hig-ink-2)] flex items-center justify-between gap-2">
+                  <span>
+                    {isEn
+                      ? `International Precedents Library (Reference · ${bestPractices.playbooks.length})`
+                      : `Biblioteca de Precedentes Internacionales (Referencia · ${bestPractices.playbooks.length})`}
+                  </span>
+                  <span className="text-[9.5px] text-[var(--hig-ink-3)]">
+                    {activePlaybookId ? (isEn ? "Active" : "Activo") : isEn ? "Reference" : "Referencia"}
+                  </span>
+                </summary>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  {bestPractices.playbooks.map((pb) => {
+                    const active = activePlaybookId === pb.id;
+                    return (
+                      <button
+                        key={pb.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectPlaybook?.(pb.id);
+                          window.setTimeout(() => scenarioKpiRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 140);
+                        }}
+                        className={`rounded-2xl p-2.5 text-left transition-all cursor-pointer min-h-[58px] ${
+                          active
+                            ? "bg-[var(--hig-accent)]/18 ring-1 ring-[var(--hig-accent)] text-[var(--hig-ink)]"
+                            : "bg-[var(--hig-pill-bg)] text-[var(--hig-ink-2)] hover:bg-[var(--hig-pill-hover)]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[9.5px] font-semibold uppercase tracking-wide text-[var(--hig-accent)] truncate">
+                            {pb.doctrine_tag}
                           </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] font-semibold leading-tight mt-0.5 text-[var(--hig-ink)]">
-                        {pb.title}
-                      </p>
-                      <p className="text-[9.5px] text-[var(--hig-ink-3)] mt-0.5 truncate">{pb.benchmark_cities}</p>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                {SCENARIO_PRESETS.map((sc) => {
-                  const active = !activePlaybookId && scenarioName === sc.id;
-                  return (
-                    <button
-                      key={sc.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectScenario(sc.id);
-                        window.setTimeout(() => scenarioKpiRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }), 140);
-                      }}
-                      className={`rounded-2xl p-2.5 text-left transition-all cursor-pointer min-h-[52px] ${
-                        active
-                          ? "bg-[var(--hig-accent)]/18 ring-1 ring-[var(--hig-accent)] text-[var(--hig-ink)]"
-                          : "hig-content-group text-[var(--hig-ink-2)] hover:bg-[var(--hig-pill-bg)]"
-                      }`}
-                    >
-                      <span className={`text-[10px] font-semibold uppercase tracking-wide ${sc.badgeCls}`}>
-                        {isEn ? sc.badgeEn : sc.badgeEs}
-                      </span>
-                      <p className="text-[11.5px] font-semibold leading-tight mt-0.5 text-[var(--hig-ink)]">
-                        {isEn ? sc.labelEn : sc.labelEs}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
+                          {pb.clamped_count > 0 && (
+                            <span className="rounded-full bg-[#FF9F0A]/18 px-1.5 py-0.5 font-mono-num text-[8.5px] font-semibold text-[var(--hig-amber)] shrink-0">
+                              {pb.clamped_count} {isEn ? "cap" : "tope"}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] font-semibold leading-tight mt-0.5 text-[var(--hig-ink)]">
+                          {pb.title}
+                        </p>
+                        <p className="text-[9.5px] text-[var(--hig-ink-3)] mt-0.5 truncate">{pb.benchmark_cities}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </details>
             )}
 
             {/* Active Best-Practice Evidence Card */}

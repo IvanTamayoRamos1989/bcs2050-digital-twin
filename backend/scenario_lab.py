@@ -22,6 +22,7 @@ from backend.params_bcs2050 import (
     desal_lps_to_capex_mdp,
     desal_lps_to_mw,
     homes_to_water_demand_hm3_yr,
+    project_2050_demography,
 )
 from backend.spatial_store import load_layer_geojson, load_summary
 from ontology_engine.analyzer import load_territory_ontology_profile
@@ -307,11 +308,15 @@ def compute_scope_data_limits(scope_id: str, language: str = "es") -> dict[str, 
     summary = load_summary()
     agebs = filter_agebs_for_scope(scope_id)
 
-    pop_2025 = int(profile.get("population") or 100_000)
-    annual_pop_g = float(profile.get("annual_pop_growth") or pop_2025 * 0.014)
-    projected_new_homes_2050 = max(1, round((annual_pop_g * 25.0 * 0.85) / 3.1))
-
     mun_map = summary.get("municipalities") or {}
+    if scope_id in mun_map and mun_map[scope_id].get("population_2025"):
+        pop_2025 = int(mun_map[scope_id]["population_2025"])
+    elif scope_id == "03" and (summary.get("state") or {}).get("population_2025"):
+        pop_2025 = int(summary["state"]["population_2025"])
+    else:
+        pop_2025 = int(profile.get("population") or 100_000)
+    projected_new_people_2050, projected_new_homes_2050, _ = project_2050_demography(pop_2025)
+
     if scope_id in mun_map:
         infill_cap_homes = int(mun_map[scope_id].get("infill_homes_potential") or 0)
         solar_pot_mw = float(mun_map[scope_id].get("solar_mw") or 0.0)
@@ -359,9 +364,25 @@ def compute_scope_data_limits(scope_id: str, language: str = "es") -> dict[str, 
     raw_desal_max = min(fiscal_desal_lps, grid_desal_lps, 475.0)
     desal_data_max = _round_to_step(max(75.0, min(475.0, raw_desal_max)), 25.0)
 
-    # 4. Distributed Solar rooftop hosting ceiling bounded by isolated SIBCS inverter/substation hosting
-    solar_hosting_cap = 48.0 - (10.0 if sub_sat >= 0.92 else 4.0 if sub_sat >= 0.85 else 0.0)
-    solar_data_max = _round_to_step(max(34.0, min(48.0, solar_hosting_cap)), 2.0)
+    # 4. Distributed Solar rooftop hosting ceiling bounded by isolated SIBCS peak demand + BESS
+    _SCOPE_PEAK_SHARE = {
+        "03": 1.0,
+        "03008": 0.46,
+        "03003": 0.34,
+        "03001": 0.10,
+        "03002": 0.07,
+        "03009": 0.03,
+        "CORR-SUR-CABOS": 0.46,
+        "CORR-CENTRO-LA-PAZ": 0.34,
+        "CORR-VALLE-COMONDU": 0.10,
+        "CORR-NORTE-LORETO-MULEGE": 0.10,
+    }
+    peak_share = _SCOPE_PEAK_SHARE.get(scope_id, 0.35 if scope_id != "03" else 1.0)
+    scope_peak_mw = round(max(12.0, peak_mw * peak_share), 1)
+    max_solar_no_bess_mw = round(scope_peak_mw * (0.28 if sub_sat >= 0.92 else 0.35), 1)
+    max_solar_with_bess_mw = round(scope_peak_mw * 0.52, 1)
+    solar_hosting_cap = (max_solar_with_bess_mw / max(1.0, solar_pot_mw)) * 100.0 if solar_pot_mw > 0 else 36.0
+    solar_data_max = _round_to_step(max(12.0, min(48.0, solar_hosting_cap)), 2.0)
 
     # 5. SUDS arroyo & street drainage ceiling bounded by retrofittable paved watershed area
     suds_data_max = _round_to_step(85.0 if runoff_km >= 2000 else 80.0, 5.0)
@@ -577,7 +598,9 @@ def compute_scope_data_limits(scope_id: str, language: str = "es") -> dict[str, 
     per_home_hm3 = max(1e-6, homes_to_water_demand_hm3_yr(1000) / 1000.0)
     water_bounded_homes = int(water_headroom_hm3_yr / per_home_hm3)
     feasible_infill_homes = min(infill_cap_homes, max(0, water_bounded_homes))
-    feasible_solar_mw = round(solar_pot_mw * (solar_data_max / 100.0), 1)
+    raw_feasible_solar_mw = round(solar_pot_mw * (solar_data_max / 100.0), 1)
+    feasible_solar_mw = round(min(raw_feasible_solar_mw, max_solar_with_bess_mw, solar_pot_mw), 1)
+    required_bess_mwh = round(max(0.0, feasible_solar_mw - max_solar_no_bess_mw) * 2.5, 1)
     feasible_potential = {
         "technical_infill_homes": infill_cap_homes,
         "feasible_infill_homes": feasible_infill_homes,
@@ -585,8 +608,15 @@ def compute_scope_data_limits(scope_id: str, language: str = "es") -> dict[str, 
         "water_limiting_citation": "CONAGUA DOF 2023 + OOMSAPAS PTAR/SWRO cap",
         "technical_solar_mw": round(solar_pot_mw, 1),
         "feasible_solar_mw": feasible_solar_mw,
+        "feasible_solar_no_bess_mw": max_solar_no_bess_mw,
+        "feasible_solar_with_bess_mw": max_solar_with_bess_mw,
+        "required_bess_mwh": required_bess_mwh,
+        "scope_peak_demand_mw": scope_peak_mw,
         "grid_hosting_cap_pct": solar_data_max,
-        "grid_limiting_citation": f"CENACE SIBCS hosting {solar_data_max:.0f}% (substation sat. {sub_sat * 100:.0f}%)",
+        "grid_limiting_citation": (
+            f"Acotado por demanda pico aislada SIBCS ({scope_peak_mw:,.1f} MW) + BESS ({required_bess_mwh:,.1f} MWh); "
+            f"hosting {solar_data_max:.0f}% (subest. {sub_sat * 100:.0f}%)"
+        ),
     }
 
     out_pack = {
@@ -594,6 +624,7 @@ def compute_scope_data_limits(scope_id: str, language: str = "es") -> dict[str, 
         "scope_name": scope_name,
         "data_envelope": {
             "population_2025": pop_2025,
+            "projected_new_people_2050": projected_new_people_2050,
             "projected_new_homes_2050": projected_new_homes_2050,
             "infill_homes_potential": infill_cap_homes,
             "vacant_intraurban_ha": round(vacant_ha, 1),

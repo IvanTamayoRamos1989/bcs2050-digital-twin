@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -27,18 +28,27 @@ from backend.config import (
     enable_realtime_traffic,
     get_3dtiles_tileset_url,
     get_allowed_origins,
+    get_planner_api_tokens,
     get_public_client_config,
     get_runtime_capabilities,
+    require_auth_for_exports,
 )
+from backend.ai_strategist import answer_strategist_chat_grounded, stream_strategist_chat_grounded
 from backend.live_feeds import get_live_telemetry_summary
 from backend.realtime_traffic import REALTIME_TRAFFIC_HUB
 from backend.metadata_catalog import (
     CANONICAL_KPI_RECONCILIATION,
+    LABEL_CLASSIFICATION_RULE,
     build_iso19115_metadata_catalog,
 )
+from backend.normative_matrix import (
+    evaluate_pre_dictamen,
+    get_normative_matrix_catalog,
+    render_pre_dictamen_html,
+)
 from backend.ogc_api import router as ogc_router
-from backend.ai_strategist import answer_strategist_chat_grounded, stream_strategist_chat_grounded
-from backend.params_bcs2050 import get_params_catalog
+from backend.params_bcs2050 import CANONICAL_STATE_AQUIFER_TOTALS, get_params_catalog
+from backend.planning_catalog import get_applicable_instruments
 from backend.h3_engine import export_h3_grid, get_h3_cell_detail, get_h3_grid, warmup_h3_hierarchy_async
 from backend.participation import (
     create_citizen_pin,
@@ -77,11 +87,16 @@ async def _lifespan(_app: FastAPI):
         REALTIME_TRAFFIC_HUB.stop()
 
 
+_ENABLE_API_DOCS = os.environ.get("BCS2050_ENABLE_API_DOCS", "false").strip().lower() in {"1", "true", "yes"}
+
 app = FastAPI(
     title="BCS2050 Regional & Urban Digital Twin API",
     version="2.0.0",
-    description="Aretian-grade City Science & Esri-aligned Living Digital Twin API for Baja California Sur",
+    description="BCS2050 Regional & Urban Digital Twin API for Baja California Sur",
     lifespan=_lifespan,
+    docs_url="/docs" if _ENABLE_API_DOCS else None,
+    redoc_url="/redoc" if _ENABLE_API_DOCS else None,
+    openapi_url="/openapi.json" if _ENABLE_API_DOCS else None,
 )
 
 # Register security/rate-limit and gzip middlewares before CORSMiddleware so CORSMiddleware wraps outermost
@@ -101,6 +116,21 @@ class InspectRequest(BaseModel):
     lat: float
     building_pk: int | None = None
     ageb_cvegeo: str | None = None
+
+
+class PreDictamenRequest(BaseModel):
+    lon: float
+    lat: float
+    building_pk: int | None = None
+    ageb_cvegeo: str | None = None
+    proyecto_nombre: str = Field(default="Proyecto Urbano Municipal", max_length=160)
+    uso_propuesto: str = Field(default="habitacional", pattern="^(habitacional|mixto|comercial|turistico|equipamiento|industrial)$")
+    superficie_predio_m2: float = Field(default=300.0, gt=10.0, le=5_000_000.0)
+    superficie_desplante_m2: float = Field(default=180.0, gt=0.0, le=5_000_000.0)
+    superficie_construccion_m2: float = Field(default=360.0, gt=0.0, le=10_000_000.0)
+    niveles_propuestos: int = Field(default=2, ge=1, le=30)
+    viviendas_propuestas: int = Field(default=2, ge=0, le=20_000)
+    language: str = Field(default="es", pattern="^(es|en)$")
 
 
 class SimulateRequest(BaseModel):
@@ -165,12 +195,31 @@ class CitizenPinModerateRequest(BaseModel):
 @app.get("/api/twin/health")
 def twin_health() -> dict[str, Any]:
     summary = load_summary()
+    sqlite_ok = True
+    try:
+        cnt_check = len(
+            SPATIAL_STORE.query_buildings(minx=-110.33, miny=24.13, maxx=-110.30, maxy=24.16, limit=5)
+        )
+        sqlite_ok = cnt_check > 0
+    except Exception:
+        sqlite_ok = False
+    tokens_ok = bool(get_planner_api_tokens())
+    auth_req = require_auth_for_exports()
     return {
-        "status": "ok",
+        "status": "ok" if sqlite_ok else "degraded",
         "service": "bcs2050-digital-twin",
         "buildings_3d_indexed": summary["state"]["buildings_3d_count"],
         "zoning_parcels_indexed": summary["state"]["zoning_parcels_count"],
         "agebs_enriched": summary["state"]["agebs_count"],
+        "checks": {
+            "sqlite_rtree_readable": sqlite_ok,
+            "geojson_layers_count": len(LAYER_FILES),
+            "planner_rbac_tokens_configured": tokens_ok,
+            "planner_rbac_mode": (
+                "enforced" if (auth_req and tokens_ok) else ("locked_no_tokens_configured" if auth_req else "disabled")
+            ),
+            "swagger_docs_exposed": _ENABLE_API_DOCS,
+        },
         "capabilities": get_runtime_capabilities(),
     }
 
@@ -180,25 +229,33 @@ def twin_overview() -> dict[str, Any]:
     summary = load_summary()
     state = {
         **summary["state"],
+        "population_2020": CANONICAL_KPI_RECONCILIATION["state"]["population_inegi_2020_official"],
         "population_inegi_2020_official": CANONICAL_KPI_RECONCILIATION["state"]["population_inegi_2020_official"],
         "population_2020_urban_agebs": CANONICAL_KPI_RECONCILIATION["state"]["population_2020_urban_agebs"],
         "aquifers_bcs_official_count": CANONICAL_KPI_RECONCILIATION["state"]["aquifers_bcs_official_count"],
         "aquifers_bcs_no_availability_count": CANONICAL_KPI_RECONCILIATION["state"]["aquifers_bcs_no_availability_count"],
         "aquifers_strict_deficit_count": CANONICAL_KPI_RECONCILIATION["state"]["aquifers_strict_deficit_count"],
+        "total_aquifer_dma_2023_hm3": CANONICAL_STATE_AQUIFER_TOTALS["bcs_39_net_dma_hm3"],
+        "aquifer_dma_40_incl_0228_hm3": CANONICAL_STATE_AQUIFER_TOTALS["polygons_40_incl_0228_hm3"],
+        "aquifer_deficit_21_sum_hm3": CANONICAL_STATE_AQUIFER_TOTALS["bcs_21_deficit_sum_hm3"],
     }
     muns_out: dict[str, Any] = {}
     mun_reconcile = CANONICAL_KPI_RECONCILIATION["municipalities"]
     for code, mdata in summary.get("municipalities", {}).items():
         rec = mun_reconcile.get(code) or {}
+        off_2020 = rec.get("population_inegi_2020_official", mdata.get("population_2020"))
         muns_out[code] = {
             **mdata,
-            "population_inegi_2020_official": rec.get("population_inegi_2020_official", mdata.get("population_2020")),
+            "population_2020": off_2020,
+            "population_inegi_2020_official": off_2020,
+            "population_2020_urban_agebs": mdata.get("population_2020"),
         }
     return {
         **summary,
         "state": state,
         "municipalities": muns_out,
         "canonical_kpis": CANONICAL_KPI_RECONCILIATION,
+        "label_rule": LABEL_CLASSIFICATION_RULE,
         "capabilities": get_runtime_capabilities(),
         "layers_available": sorted(LAYER_FILES.keys()),
     }
@@ -336,6 +393,34 @@ def twin_inspect(req: InspectRequest) -> dict[str, Any]:
     )
 
 
+@app.get("/api/twin/normative-matrix")
+def twin_normative_matrix(mun_code: str | None = Query(default=None)) -> dict[str, Any]:
+    return get_normative_matrix_catalog(mun_code=mun_code)
+
+
+@app.post("/api/twin/pre-dictamen")
+def twin_pre_dictamen(req: PreDictamenRequest) -> dict[str, Any]:
+    inspect_data = SPATIAL_STORE.inspect_location(
+        lon=req.lon,
+        lat=req.lat,
+        building_pk=req.building_pk,
+        ageb_cvegeo=req.ageb_cvegeo,
+    )
+    return evaluate_pre_dictamen(inspect_data, req.model_dump(), language=req.language)
+
+
+@app.post("/api/twin/pre-dictamen/html")
+def twin_pre_dictamen_html(req: PreDictamenRequest) -> Response:
+    inspect_data = SPATIAL_STORE.inspect_location(
+        lon=req.lon,
+        lat=req.lat,
+        building_pk=req.building_pk,
+        ageb_cvegeo=req.ageb_cvegeo,
+    )
+    pd = evaluate_pre_dictamen(inspect_data, req.model_dump(), language=req.language)
+    return Response(content=render_pre_dictamen_html(pd), media_type="text/html; charset=utf-8")
+
+
 @app.post("/api/twin/simulate")
 def twin_simulate(req: SimulateRequest) -> dict[str, Any]:
     try:
@@ -465,6 +550,25 @@ def twin_parameters(
     return get_params_catalog(language=language)
 
 
+@app.get("/api/twin/planning-instruments")
+def twin_planning_instruments(
+    scope_id: str = Query(default="03"),
+    sector: str | None = Query(default=None),
+    include_gaps: bool = Query(default=True),
+    query: str = Query(default=""),
+    language: str = Query(default="es", pattern="^(es|en)$"),
+) -> dict[str, Any]:
+    sectors_arg = [sector.strip()] if (sector and sector.strip()) else None
+    return get_applicable_instruments(
+        scope_id=scope_id,
+        query=query,
+        sectors=sectors_arg,
+        include_gaps=include_gaps,
+        max_items=60,
+        language=language,
+    )
+
+
 @app.get("/api/twin/architecture")
 def twin_architecture(
     language: str = Query(default="es", pattern="^(es|en)$"),
@@ -473,9 +577,24 @@ def twin_architecture(
 
 
 @app.get("/api/twin/client-config")
-def twin_client_config() -> JSONResponse:
+def twin_client_config(request: Request) -> JSONResponse:
+    allowed = set(get_allowed_origins())
+    origin = request.headers.get("origin", "").strip()
+    referer = request.headers.get("referer", "").strip()
+    sec_fetch = request.headers.get("sec-fetch-site", "").strip().lower()
+    req_base = str(request.base_url).rstrip("/")
+    allowed_with_self = allowed | {req_base, req_base.replace("http://", "https://")}
+    ref_ok = any(referer.startswith(orig + "/") or referer == orig for orig in allowed_with_self if orig)
+    if sec_fetch == "same-origin" or origin in allowed_with_self or ref_ok:
+        content: dict[str, Any] = get_public_client_config()
+    else:
+        cfg = get_public_client_config()
+        content = {
+            "redacted": True,
+            "configured": {k: bool(v) for k, v in cfg.items()},
+        }
     return JSONResponse(
-        content=get_public_client_config(),
+        content=content,
         headers={"Cache-Control": "no-store"},
     )
 
@@ -546,7 +665,9 @@ def twin_participation_create(req: CitizenPinCreateRequest) -> dict[str, Any]:
             author_alias=req.author_alias,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        msg = str(exc)
+        status_code = 403 if ("cerrad" in msg.lower() or "closed" in msg.lower()) else 422
+        raise HTTPException(status_code=status_code, detail=msg) from exc
 
 
 @app.post("/api/twin/participation/{pin_id}/moderate")
@@ -560,7 +681,9 @@ def twin_participation_moderate(pin_id: str, req: CitizenPinModerateRequest) -> 
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        msg = str(exc)
+        status_code = 403 if ("cerrad" in msg.lower() or "closed" in msg.lower()) else 422
+        raise HTTPException(status_code=status_code, detail=msg) from exc
 
 
 @app.get("/api/twin/tours")
@@ -664,6 +787,7 @@ if FRONTEND_DIST_DIR.exists():
             or full_path.startswith("FROST-Server/")
             or full_path == "ogc"
             or full_path.startswith("ogc/")
+            or (not _ENABLE_API_DOCS and full_path in {"docs", "redoc", "openapi.json"})
         ):
             raise HTTPException(status_code=404, detail="API endpoint not found")
         no_store_headers = {

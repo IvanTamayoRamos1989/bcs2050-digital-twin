@@ -298,12 +298,80 @@ export interface H3InspectInfo {
   ring1_neighbors_count: number;
 }
 
+export interface ZoningMatrixInstrument {
+  municipality: string;
+  instrument_id: string;
+  instrument_name: string;
+  boge_date: string;
+  legal_status: string;
+  pending_note: string;
+}
+
+export interface ZoningMatrixRule {
+  code: string;
+  label: string;
+  cos_max: number;
+  cus_max: number;
+  max_levels: number;
+  max_density_viv_ha: number;
+  min_lot_m2: number;
+  min_front_m: number;
+  compatible_uses: string[];
+  conditioned_uses: string[];
+  prohibited_uses: string[];
+  source_zone_code?: string;
+  source_category?: string;
+  cos_cus_inferred?: boolean;
+  instrument: ZoningMatrixInstrument;
+}
+
+export interface PreDictamenRequest {
+  lon: number;
+  lat: number;
+  building_pk?: number | null;
+  ageb_cvegeo?: string | null;
+  proyecto_nombre?: string;
+  uso_propuesto: "habitacional" | "mixto" | "comercial" | "turistico" | "equipamiento" | "industrial";
+  superficie_predio_m2: number;
+  superficie_desplante_m2: number;
+  superficie_construccion_m2: number;
+  niveles_propuestos: number;
+  viviendas_propuestas: number;
+  language?: "es" | "en";
+}
+
+export interface PreDictamenGate {
+  id: string;
+  label: string;
+  status: "CUMPLE" | "CONDICIONADO" | "NO_CUMPLE" | string;
+  detail: string;
+}
+
+export interface PreDictamenResponse {
+  verdict: "PRE_FACTIBLE" | "CONDICIONADO" | "NO_FACTIBLE" | "REQUIERE_VALIDACION_CATASTRAL" | string;
+  project_name: string;
+  coordinates: { lon: number; lat: number };
+  municipality_code: string;
+  municipality_name: string;
+  instrument: ZoningMatrixInstrument;
+  zone_rule: ZoningMatrixRule;
+  proposed_metrics: Record<string, unknown>;
+  gates: PreDictamenGate[];
+  audit: {
+    folio_hash: string;
+    generated_at_utc: string;
+    sources: string[];
+    disclaimer: string;
+  };
+}
+
 export interface InspectResponse {
   coordinates: { lon: number; lat: number };
   building: Record<string, unknown> | null;
   ageb: Record<string, unknown> | null;
   h3?: H3InspectInfo | null;
   zoning: Record<string, unknown> | null;
+  zoning_matrix?: ZoningMatrixRule | null;
   terrain_elevation_m?: number | null;
   aquifer: Record<string, unknown> | null;
   tandeo_lapaz: Record<string, unknown> | null;
@@ -781,7 +849,7 @@ export interface ArchitectureResponse {
   tileset_3d_url?: string;
   ogc_endpoints?: Record<string, string>;
   benchmarks: { name: string; reference: string; metrics: string; adoption_in_bcs2050: string }[];
-  commercial_tiers: { tier: string; budget_usd_yr: string; items: string[] }[];
+  commercial_tiers?: { tier: string; budget_usd_yr: string; items: string[] }[];
   top_opensource_engines: { name: string; category: string; status: string }[];
   aec_bim_bridge?: AecBimBridgeItem[];
 }
@@ -976,6 +1044,7 @@ export interface PmduConsultationPeriod {
   label_en: string;
   window: string;
   status: string;
+  legal_note_es?: string;
 }
 
 export interface ParticipationCategoryMeta {
@@ -991,6 +1060,8 @@ export interface ParticipationResponse {
   include_pending: boolean;
   persistence_backend: string;
   moderation_rbac_mode: string;
+  is_official_consultation?: boolean;
+  consultation_notice_es?: string;
   pmdu_periods: PmduConsultationPeriod[];
   categories: ParticipationCategoryMeta[];
   privacy_notice_es: string;
@@ -1044,7 +1115,8 @@ export interface ParamsCatalogResponse {
 }
 
 export interface ClientConfigResponse {
-  google_maps_api_key: string;
-  cesium_ion_token: string;
-  maptiler_key: string;
+  redacted?: boolean;
+  google_maps_api_key?: string;
+  cesium_ion_token?: string;
+  maptiler_key?: string;
 }

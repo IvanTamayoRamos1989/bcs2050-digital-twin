@@ -181,8 +181,6 @@ const LAYER_GROUPS: LayerGroupDef[] = [
     titleEs: "Movilidad y Logística",
     defaultOpen: true,
     items: [
-      { key: "airTraffic", labelEs: "Tráfico Aéreo Vivo (ADS-B)", labelEn: "Live Air Traffic (ADS-B)", count: "LIVE", dot: "bg-[#F59E0B]" },
-      { key: "marineTraffic", labelEs: "Tráfico Marítimo Vivo (AIS)", labelEn: "Live Marine Traffic (AIS)", count: "LIVE", dot: "bg-[#007AFF]" },
       { key: "transit", labelEs: "Rutas y Paradas Transporte", labelEn: "Transit Routes & Stops", count: "1,170", dot: "bg-[#5856D6]" },
       { key: "mobilityArterials", labelEs: "Vialidades y Ciclovías", labelEn: "Arterials & Bikeways", count: "194", dot: "bg-[#FF9500]" },
       { key: "corridorArcs", labelEs: "Arcos Corredores BCS", labelEn: "Corridor Flow Arcs", count: "6", dot: "bg-[#32ADE6]" },
@@ -211,6 +209,16 @@ const LAYER_GROUPS: LayerGroupDef[] = [
       { key: "anps", labelEs: "ANPs CONANP", labelEn: "Protected Areas (ANPs)", count: "76", dot: "bg-[#28CD41]" },
       { key: "culturalHeritage", labelEs: "Misiones, UNESCO y Arqueol.", labelEn: "Missions, UNESCO & Heritage", count: "66", dot: "bg-[#FF9500]" },
       { key: "citizenPins", labelEs: "Participación PMDU", labelEn: "PMDU Citizen Pins", count: "PMDU", dot: "bg-[#5856D6]" },
+    ],
+  },
+  {
+    id: "optional_air_marine",
+    titleEn: "Optional · Air & Marine Traffic",
+    titleEs: "Opcional · Monitoreo Aéreo y Portuario",
+    defaultOpen: false,
+    items: [
+      { key: "airTraffic", labelEs: "Tráfico Aéreo Vivo (ADS-B)", labelEn: "Live Air Traffic (ADS-B)", count: "LIVE", dot: "bg-[#F59E0B]" },
+      { key: "marineTraffic", labelEs: "Tráfico Marítimo Vivo (AIS)", labelEn: "Live Marine Traffic (AIS)", count: "LIVE", dot: "bg-[#007AFF]" },
     ],
   },
 ];

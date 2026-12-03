@@ -15,6 +15,7 @@ from backend.params_bcs2050 import (
     SIBCS_SUBSTATION_ALERT_RATIO,
     desal_lps_to_capex_mdp,
     desal_lps_to_mw,
+    project_2050_demography,
 )
 from backend.scenario_lab import (
     clamp_levers_to_data_limits,
@@ -25,7 +26,7 @@ from backend.scenario_lab import (
     list_best_practice_playbooks,
     load_profile_cached,
 )
-from backend.spatial_store import SPATIAL_STORE, _haversine_m, load_layer_geojson, load_summary
+from backend.spatial_store import SPATIAL_STORE, _haversine_m, is_primary_clinic, load_layer_geojson, load_summary
 from backend.vvuq import (
     HISTORICAL_VALIDATION_METRICS,
     build_vvuq_block,
@@ -141,7 +142,32 @@ def _localize_contradiction(c: dict[str, Any], lang: str) -> dict[str, Any]:
     cid = str(c.get("id") or "")
     raw_msg = str(c.get("message") or c.get("description") or c.get("title") or "").strip()
     if lang == "en":
-        msg = _CONTRA_EN.get(cid) or raw_msg
+        # H4: Dynamic translation preserving live calculated values instead of stale hardcoded figures
+        msg = raw_msg
+        if cid == "CONTRA-WATER-DEPLETION":
+            msg = msg.replace("Acuífero", "Aquifer").replace("en déficit", "in deficit").replace(
+                "y ritmo de agotamiento acelerado", "with active depletion trend"
+            ).replace("hm³/año", "hm³/yr").replace("sin compensación suficiente de reúso/eficiencia.", "without sufficient reuse/efficiency offset.")
+        elif cid == "CONTRA-WATER-ENERGY-SIBCS":
+            msg = msg.replace("Carga eléctrica continua de desalación", "Continuous desalination power load").replace(
+                "sobre sistema aislado SIBCS con margen de reserva crítico", "strains the isolated SIBCS grid under critical reserve margin"
+            ).replace("o cuello de transmisión activo.", "or active transmission bottleneck.")
+        elif cid == "CONTRA-SPRAWL-IDLE-INFILL":
+            msg = msg.replace("Coexisten", "Available").replace(
+                "ha vacantes/subutilizadas intraurbanas con baja densidad media",
+                "ha of vacant serviced intraurban land coexist with low mean density",
+            ).replace("hab/ha", "res/ha").replace("generando presión innecesaria sobre suelo agrícola/ejidal.", "driving avoidable sprawl pressure onto agricultural and ejido land.")
+        elif cid == "CONTRA-CLIMATE-SLR-EXPOSURE":
+            msg = msg.replace("Exposición costera a ascenso del nivel del mar", "Coastal exposure to sea-level rise").replace(
+                "al 2050", "by 2050"
+            ).replace("sobre", "across").replace("km de arroyos torrenciales requiere blindaje ZOFEMAT y SUDS.", "km of torrential arroyos requires ZOFEMAT & SUDS buffering.")
+        elif cid == "CONTRA-MML-UNQUANTIFIED":
+            msg = msg.replace("Solo", "Only").replace(
+                "de las líneas programáticas MML 2027-2031 cuenta con metas cuantificadas",
+                "of programmatic MIR lines carry quantified SMART baselines",
+            )
+        else:
+            msg = raw_msg or _CONTRA_EN.get(cid, cid)
     else:
         msg = raw_msg or _CONTRA_EN.get(cid, cid)
     return {
@@ -211,7 +237,13 @@ def run_twin_simulation(
 
     needs_custom = bool(custom_levers or enforce_data_limits or pb_spec)
     levers_obj = ScenarioLevers.model_validate(applied_levers) if needs_custom else None
-    base_profile = load_profile_cached(scope_id, bq_flag)
+    summary = load_summary()
+    base_profile = dict(load_profile_cached(scope_id, bq_flag))
+    mun_map = summary.get("municipalities") or {}
+    if scope_id in mun_map and mun_map[scope_id].get("population_2025"):
+        base_profile["population"] = int(mun_map[scope_id]["population_2025"])
+    elif scope_id == "03" and (summary.get("state") or {}).get("population_2025"):
+        base_profile["population"] = int(summary["state"]["population_2025"])
     sim = simulate_scenario(
         scope_id,
         scenario_name=effective_scenario,
@@ -239,7 +271,6 @@ def run_twin_simulation(
 
     ageb_deltas: dict[str, dict[str, float]] = {}
     scope_agebs = filter_agebs_for_scope(scope_id)
-    summary = load_summary()
     total_solar_potential_mw = sum(float(p.get("solar_mw") or 0.0) for p in scope_agebs)
 
     for p in scope_agebs:
@@ -262,11 +293,15 @@ def run_twin_simulation(
             "water_relief_factor": round(reuse_share * progress, 3),
         }
 
+    max_solar_with_bess_mw = float((limits_pack.get("feasible_potential") or {}).get("feasible_solar_with_bess_mw") or 340.6)
+    max_solar_no_bess_mw = float((limits_pack.get("feasible_potential") or {}).get("feasible_solar_no_bess_mw") or 220.0)
+    target_solar_cap_mw = min(total_solar_potential_mw * solar_share, max_solar_with_bess_mw)
+
     traj = [
         {
             **pt,
             "deployed_rooftop_solar_mw": round(
-                total_solar_potential_mw * solar_share * max(0.0, min(1.0, (float(pt["year"]) - 2025.0) / 25.0)),
+                target_solar_cap_mw * max(0.0, min(1.0, (float(pt["year"]) - 2025.0) / 25.0)),
                 1,
             ),
         }
@@ -274,7 +309,8 @@ def run_twin_simulation(
     ]
 
     yr_point = next((t for t in traj if t["year"] == target_year), traj[-1])
-    deployed_solar_mw = round(total_solar_potential_mw * solar_share * progress, 1)
+    deployed_solar_mw = round(target_solar_cap_mw * progress, 1)
+    required_bess_mwh = round(max(0.0, deployed_solar_mw - max_solar_no_bess_mw) * 2.5, 1)
 
     data_constraints = evaluate_data_constraints(
         limits_pack=limits_pack,
@@ -369,7 +405,9 @@ def run_twin_simulation(
         "active_year_snapshot": {
             **yr_point,
             "deployed_rooftop_solar_mw": deployed_solar_mw,
+            "required_bess_mwh": required_bess_mwh,
             "total_rooftop_potential_mw": round(total_solar_potential_mw, 1),
+            "feasible_solar_grid_cap_mw": round(max_solar_with_bess_mw, 1),
             "state_infill_capacity_homes": summary["state"]["infill_homes_potential"],
         },
         "ageb_deltas": ageb_deltas,
@@ -433,9 +471,10 @@ def compute_goal_gap(
         surge_bldgs = int(sum(int(p.get("surge_exposed_buildings") or 0) for p in scope_agebs))
         scope_name = summary["state"]["name"] if scope_id == "03" else scope_id
 
-    # 2050 demographic growth baseline (~1.4%/yr decelerated)
-    projected_new_people_2050 = round(pop_now * 0.287)
-    projected_new_homes_2050 = round(projected_new_people_2050 / 3.1)
+    # 2050 demographic growth baseline (+28.7% decelerated cohort, identical across Goals, Scenarios, Data Envelope)
+    limits_pack = compute_scope_data_limits(scope_id, language=lang)
+    pop_profile = int((limits_pack.get("data_envelope") or {}).get("population_2025") or pop_now)
+    projected_new_people_2050, projected_new_homes_2050, _ = project_2050_demography(pop_profile)
     infill_homes_needed = round(projected_new_homes_2050 * (target_infill_share_pct / 100.0))
 
     # Baselines
@@ -444,13 +483,14 @@ def compute_goal_gap(
     current_solar = 6.5
     current_suds = 12.0
 
-    # Required desalination / reuse & CAPEX sizing
-    # Estimate ~240 l/hab/day -> ~0.000088 hm3/yr per person; PTAR reuse + desal closes deficit
+    # Required desalination / reuse & CAPEX sizing bounded by scope data_max
+    desal_data_max = float((limits_pack.get("lever_bounds") or {}).get("desalination_added_lps", {}).get("data_max") or 475.0)
     water_gap_hm3_yr = round(max(4.0, projected_new_people_2050 * 0.00009), 2)
-    recommended_desal_lps = round(max(120.0, min(650.0, water_gap_hm3_yr * 14.0)), 0)
+    recommended_desal_lps = round(min(desal_data_max, max(120.0, min(650.0, water_gap_hm3_yr * 14.0))), 0)
     recommended_desal_mw = desal_lps_to_mw(recommended_desal_lps)
     desal_capex_mdp = desal_lps_to_capex_mdp(recommended_desal_lps)
-    target_solar_mw = round(solar_pot_mw * (target_rooftop_solar_pct / 100.0), 1)
+    grid_solar_cap = float((limits_pack.get("feasible_potential") or {}).get("feasible_solar_with_bess_mw") or 340.6)
+    target_solar_mw = round(min(solar_pot_mw * (target_rooftop_solar_pct / 100.0), grid_solar_cap), 1)
 
     capex_water_mdp = round(desal_capex_mdp + target_ptar_reuse_pct * 9.5, 1)
     capex_solar_mdp = round(target_solar_mw * 18.5 * 0.25, 1)  # municipal + PPP co-investment leverage
@@ -567,6 +607,8 @@ def compute_goal_gap(
         "zoned_infill_capacity_homes": infill_cap,
         "infill_absorption_coverage_pct": infill_cov_p50,
         "target_solar_mw": target_solar_mw,
+        "grid_solar_cap_mw": round(grid_solar_cap, 1),
+        "solar_capped_by_grid": bool(solar_pot_mw * (target_rooftop_solar_pct / 100.0) > grid_solar_cap),
         "recommended_desal_lps": recommended_desal_lps,
         "recommended_desal_mw": recommended_desal_mw,
         "desal_capex_mdp": desal_capex_mdp,
@@ -597,9 +639,16 @@ def generate_recommendations(scope_id: str = "03", language: str = "es") -> dict
     analysis = analyze_territory_ontology(scope_id, use_bigquery=bq_flag)
     scope_agebs = _filter_agebs_for_scope(scope_id)
 
-    # 1. Best Compact Infill AGEBs (high 15m + high infill capacity + not ANP)
+    # 1. Best Compact Urban Infill AGEBs (strictly urban, consolidated >=10 bldgs, high 15m + high infill + not ANP)
     infill_top = sorted(
-        [a for a in scope_agebs if not a.get("in_anp") and (a.get("infill_homes_potential") or 0) > 40],
+        [
+            a
+            for a in scope_agebs
+            if not a.get("in_anp")
+            and str(a.get("ambito") or "").strip().lower() == "urbano"
+            and int(a.get("buildings_3d_count") or 0) >= 10
+            and (a.get("infill_homes_potential") or 0) > 25
+        ],
         key=lambda a: (float(a.get("city15_score") or 0) * 0.6 + min(40.0, float(a.get("infill_homes_potential") or 0) / 25.0)),
         reverse=True,
     )[:3]
@@ -641,7 +690,8 @@ def generate_recommendations(scope_id: str = "03", language: str = "es") -> dict
     actions: list[dict[str, Any]] = []
 
     services_pts = SPATIAL_STORE._ensure_points("services")
-    health_pts = [p for p in services_pts if str(p["props"].get("category", "")).lower() == "health"] or services_pts
+    health_all = [p for p in services_pts if str(p["props"].get("category", "")).lower() == "health"]
+    health_pts = [p for p in health_all if is_primary_clinic(p["props"])] or health_all or services_pts
     transit_pts = SPATIAL_STORE._ensure_points("transit_stops")
 
     def _nearest_pt(lon: float, lat: float, pts: list[dict[str, Any]], fallback_name: str, name_keys: tuple[str, ...]) -> dict[str, Any] | None:
@@ -944,6 +994,11 @@ def answer_strategist_chat(
             lines.append(f"{prefix} {water_act['title']} — {water_act['rationale']}")
     elif any(k in q_low for k in ["solar", "energ", "sibcs", "grid", "elec", "pv", "bess"]):
         e = cc["energy"]
+        fp = (sim.get("data_constraints") or {}).get("feasible_potential") or {}
+        feas_mw = fp.get("feasible_solar_mw", sim["active_year_snapshot"]["deployed_rooftop_solar_mw"])
+        bess_mwh = fp.get("required_bess_mwh", 0.0)
+        lpz_mw = muns.get("03003", {}).get("solar_mw", 0.0)
+        lcb_mw = muns.get("03008", {}).get("solar_mw", 0.0)
         solar_act = next((a for a in recs["priority_actions"] if a["id"] == "REC-SOLAR-04"), None)
         if lang == "en":
             lines.append(
@@ -951,9 +1006,9 @@ def answer_strategist_chat(
                 f"`{e['projected_total_load_mw']} MW` (reserve margin `{e['reserve_margin_pct']}%`, status `{e['status']}`)."
             )
             lines.append(
-                f"Across **{st['buildings_3d_count']:,} 3D roofs** in BCS, technical distributed PV potential reaches "
-                f"**{st['rooftop_solar_mw']:,.1f} MW** (**{st['rooftop_solar_gwh_yr']:,.1f} GWh/yr**). "
-                f"Covering 25%–38% in La Paz (1,595.5 MW) and Los Cabos (1,574.8 MW) with solar+BESS relieves gate P23-BS1."
+                f"Across **{st['buildings_3d_count']:,} modeled 3D roofs** [MODELED], gross technical rooftop PV reaches "
+                f"**{st['rooftop_solar_mw']:,.1f} MW** (La Paz {lpz_mw:,.1f} MW; Los Cabos {lcb_mw:,.1f} MW), **bounded operationally "
+                f"by the isolated SIBCS grid at `{feas_mw:,.1f} MW` with `{bess_mwh:,.1f} MWh` BESS storage**."
             )
         else:
             lines.append(
@@ -961,25 +1016,27 @@ def answer_strategist_chat(
                 f"`{e['projected_total_load_mw']} MW` (margen de reserva `{e['reserve_margin_pct']}%`, estado `{e['status']}`)."
             )
             lines.append(
-                f"Con los **396,823 techos 3D** modelados en BCS, el potencial técnico fotovoltaico distribuido alcanza "
-                f"**{st['rooftop_solar_mw']:,.1f} MW** (**{st['rooftop_solar_gwh_yr']:,.1f} GWh/año**). "
-                f"En La Paz (1,595.5 MW) y Los Cabos (1,574.8 MW), cubrir apenas 25%–38% con solar+BESS alivia la compuerta P23-BS1 y las plantas térmicas."
+                f"En **{st['buildings_3d_count']:,} techos 3D** [MODELADO], el potencial técnico bruto alcanza "
+                f"**{st['rooftop_solar_mw']:,.1f} MW** (La Paz {lpz_mw:,.1f} MW; Los Cabos {lcb_mw:,.1f} MW), **acotado operativamente "
+                f"por la red aislada SIBCS a `{feas_mw:,.1f} MW` factibles con `{bess_mwh:,.1f} MWh` de almacenamiento BESS**."
             )
         if solar_act:
             fly_target = solar_act["camera"]
     elif any(k in q_low for k in ["vivienda", "infill", "housing", "cabos", "suelo", "zoning", "densid"]):
         infill_act = next((a for a in recs["priority_actions"] if a["id"] == "REC-INFILL-01"), None)
+        lpz_inf = int(muns.get("03003", {}).get("infill_homes_potential") or 0)
+        lcb_inf = int(muns.get("03008", {}).get("infill_homes_potential") or 0)
         if lang == "en":
             lines.append(
-                f"**Housing & Infill Capacity ({scope_name}):** Across **{st['zoning_parcels_count']:,} zoning polygons** "
-                f"and **{st['buildings_3d_count']:,} 3D buildings**, cumulative 2050 urban infill potential totals "
-                f"**{st['infill_homes_potential']:,} homes** (291,771 in La Paz; 284,193 in Los Cabos) outside protected ANPs."
+                f"**Housing & Consolidated Urban Infill ({scope_name}):** Across **{st['zoning_parcels_count']:,} zoning polygons** [MODELED], "
+                f"consolidated intraurban infill capacity (excluding rural AGEBs & ANPs) totals "
+                f"**{st['infill_homes_potential']:,} homes** ({lpz_inf:,} in La Paz; {lcb_inf:,} in Los Cabos)."
             )
         else:
             lines.append(
-                f"**Capacidad de Vivienda e Infill ({scope_name}):** De los **{st['zoning_parcels_count']:,} polígonos de zonificación** "
-                f"y **{st['buildings_3d_count']:,} edificios 3D** evaluados, el potencial acumulado de redensificación intraurbana 2050 asciende a "
-                f"**{st['infill_homes_potential']:,} viviendas** (291,771 en La Paz y 284,193 en Los Cabos) sin invadir ANPs ni suelo rústico POER."
+                f"**Vivienda e Infill Intraurbano Consolidado ({scope_name}):** De los **{st['zoning_parcels_count']:,} polígonos de zonificación** [MODELADO], "
+                f"la capacidad intraurbana consolidada al 2050 (excluyendo AGEBs rurales y ANPs) suma "
+                f"**{st['infill_homes_potential']:,} viviendas** ({lpz_inf:,} en La Paz y {lcb_inf:,} en Los Cabos)."
             )
         if infill_act:
             fly_target = infill_act["camera"]
@@ -1079,45 +1136,13 @@ def get_architecture_catalog(language: str = "es") -> dict[str, Any]:
                     "name": "Aretian City Digital Twin (Barcelona)",
                     "reference": "youtube.com/watch?v=vNjOCX4iXM0",
                     "metrics": "753k parcels · 475k homes 2050 · 443 clusters · 58 R&D hubs · City Science (Fractality, Harmony, 15-Min, PCI)",
-                    "adoption_in_bcs2050": "4-phase workflow (Diagnostics -> Goals -> Scenarios -> Actions), 5 urban challenges, and morphological KPIs across 1,155 AGEBs & 396,823 buildings.",
+                    "adoption_in_bcs2050": "4-phase workflow (Diagnostics -> Goals -> Scenarios -> Actions), 5 urban challenges, and morphological KPIs across 1,155 AGEBs & 396,823 modeled buildings.",
                 },
                 {
                     "name": "Esri Living Digital Twin (2025 UC)",
                     "reference": "mediaspace.esri.com/media/t/1_52a9sa88",
                     "metrics": "Digital Thread (GIS + BIM/AEC + Reality Capture + Velocity IoT) + 5-Level Maturity Model",
                     "adoption_in_bcs2050": "OGC 3D Tiles / GeoPackage / UTM 12N DXF / Revit BIM Massing / bridge prepared for ArcGIS & real-time telemetry.",
-                },
-            ],
-            "commercial_tiers": [
-                {
-                    "tier": "Tier 1 · Web 3D & Cloud Core (Immediate)",
-                    "budget_usd_yr": "$28,000 – $52,000",
-                    "items": [
-                        "Google Maps Photorealistic 3D Tiles API (~$6 / 1,000 root sessions)",
-                        "Cesium ion Commercial (World Terrain & 3D Tileset streaming)",
-                        "MapTiler Cloud Enterprise (Vector tiles + RGB Terrain DEM)",
-                        "Google Cloud (BigQuery, Cloud Run Auth, AlloyDB PostGIS, Vertex AI)",
-                        "PlanetScope Monthly Satellite Monitoring",
-                    ],
-                },
-                {
-                    "tier": "Tier 2 · Esri Enterprise + O-D Mobility (Months 4–10)",
-                    "budget_usd_yr": "+$55,000 – $110,000",
-                    "items": [
-                        "Esri ArcGIS Professional Plus + ArcGIS Urban + CityEngine",
-                        "TomTom Move / Cuebiq Origin–Destination Resident & Tourist Flows",
-                        "Airbus Pléiades Neo 30cm / Maxar Vivid 50cm DSM",
-                        "Autodesk Construction Cloud + ArcGIS GeoBIM",
-                    ],
-                },
-                {
-                    "tier": "Tier 3 · Aerial LiDAR & Omniverse War Room (Months 10–18)",
-                    "budget_usd_yr": "+$90,000 – $180,000",
-                    "items": [
-                        "Aerial LiDAR + Oblique Photogrammetry (5 capitals) + ArcGIS Reality",
-                        "ArcGIS Velocity / FIWARE Orion-LD IoT SCADA (OOMSAPAS + CENACE)",
-                        "L4/A100 GPU Nodes + NVIDIA Omniverse Enterprise + Cesium for Unreal",
-                    ],
                 },
             ],
             "top_opensource_engines": [
@@ -1181,45 +1206,13 @@ def get_architecture_catalog(language: str = "es") -> dict[str, Any]:
                 "name": "Aretian City Digital Twin (Barcelona)",
                 "reference": "youtube.com/watch?v=vNjOCX4iXM0",
                 "metrics": "753k parcelas · 475k viviendas 2050 · 443 clústeres · 58 centros I+D · City Science (Fractalidad, Armonía, 15-Min, PCI)",
-                "adoption_in_bcs2050": "Flujo de 4 fases (Diagnóstico -> Metas -> Escenarios -> Recomendaciones), 5 retos urbanos y KPIs morfológicos en 1,155 AGEBs y 396,823 edificios.",
+                "adoption_in_bcs2050": "Flujo de 4 fases (Diagnóstico -> Metas -> Escenarios -> Recomendaciones), 5 retos urbanos y KPIs morfológicos en 1,155 AGEBs y 396,823 edificios modelados.",
             },
             {
                 "name": "Esri Living Digital Twin (2025 UC)",
                 "reference": "mediaspace.esri.com/media/t/1_52a9sa88",
                 "metrics": "Digital Thread (GIS + BIM/AEC + Reality Capture + Velocity IoT) + Modelo de Madurez 5 Niveles",
                 "adoption_in_bcs2050": "Estándares OGC 3D Tiles / GeoPackage / UTM 12N DXF / Revit BIM Massing / puente preparado para ArcGIS & Velocity.",
-            },
-        ],
-        "commercial_tiers": [
-            {
-                "tier": "Tier 1 · Web 3D & Cloud Core (Inmediato)",
-                "budget_usd_yr": "$28,000 – $52,000",
-                "items": [
-                    "Google Maps Photorealistic 3D Tiles API (~$6 / 1,000 root sessions)",
-                    "Cesium ion Commercial (World Terrain & 3D Tileset streaming)",
-                    "MapTiler Cloud Enterprise (Vector tiles + RGB Terrain DEM)",
-                    "Google Cloud (BigQuery, Cloud Run Auth, AlloyDB PostGIS, Vertex AI)",
-                    "PlanetScope Monitoreo Satelital Mensual",
-                ],
-            },
-            {
-                "tier": "Tier 2 · Esri Enterprise + Movilidad O-D (Meses 4–10)",
-                "budget_usd_yr": "+$55,000 – $110,000",
-                "items": [
-                    "Esri ArcGIS Professional Plus + ArcGIS Urban + CityEngine",
-                    "TomTom Move / Cuebiq Matrices Origen-Destino Turistas & Residentes",
-                    "Airbus Pléiades Neo 30cm / Maxar Vivid 50cm DSM",
-                    "Autodesk Construction Cloud + ArcGIS GeoBIM",
-                ],
-            },
-            {
-                "tier": "Tier 3 · LiDAR Aéreo & War Room Omniverse (Meses 10–18)",
-                "budget_usd_yr": "+$90,000 – $180,000",
-                "items": [
-                    "Vuelo LiDAR + Fotogrametría Oblicua 5 cabeceras + ArcGIS Reality",
-                    "ArcGIS Velocity / FIWARE Orion-LD IoT SCADA (OOMSAPAS + CENACE)",
-                    "Nodos GPU L4/A100 + NVIDIA Omniverse Enterprise + Cesium for Unreal",
-                ],
             },
         ],
         "top_opensource_engines": [

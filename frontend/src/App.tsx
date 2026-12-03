@@ -183,8 +183,8 @@ export const App: React.FC = () => {
   });
   const [goalGap, setGoalGap] = useState<GoalGapResponse | null>(null);
 
-  // Phase 3: Scenarios (Best-Practice Playbooks & Data Bounds)
-  const [scenarioName, setScenarioName] = useState<string>(() => initialUrl.scenario || "COMPACT_SUSTAINABLE_2050");
+  // Phase 3: Scenarios (Best-Practice Playbooks & Data Bounds) — Nivel A #7: default to BAU_TENDENCIAL
+  const [scenarioName, setScenarioName] = useState<string>(() => initialUrl.scenario || "BAU_TENDENCIAL");
   const [activePlaybookId, setActivePlaybookId] = useState<string | null>(null);
   const [enforceDataLimits, setEnforceDataLimits] = useState<boolean>(true);
   const [bestPractices, setBestPractices] = useState<BestPracticesResponse | null>(null);
@@ -429,6 +429,7 @@ export const App: React.FC = () => {
       .catch((err) => console.warn("Overview fetch error:", err));
     TwinAPI.getClientConfig()
       .then((cfg) => {
+        if (cfg.redacted) return;
         setClientConfig((prev) => ({
           google_maps_api_key: cfg.google_maps_api_key || prev.google_maps_api_key,
           cesium_ion_token: cfg.cesium_ion_token || prev.cesium_ion_token,

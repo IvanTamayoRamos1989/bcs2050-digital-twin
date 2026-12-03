@@ -20,6 +20,8 @@ import type {
   OverviewResponse,
   ParamsCatalogResponse,
   ParticipationResponse,
+  PreDictamenRequest,
+  PreDictamenResponse,
   RecommendationsResponse,
   ScenarioOptimizeResponse,
   SensorThingsCollectionResponse,
@@ -105,6 +107,32 @@ export const TwinAPI = {
     ),
   inspect: (payload: { lon: number; lat: number; building_pk?: number | null; ageb_cvegeo?: string | null }) =>
     apiFetch<InspectResponse>("/api/twin/inspect", { method: "POST", body: JSON.stringify(payload) }),
+  runPreDictamen: (payload: PreDictamenRequest) =>
+    apiFetch<PreDictamenResponse>("/api/twin/pre-dictamen", { method: "POST", body: JSON.stringify(payload) }),
+  openPreDictamenHtml: async (payload: PreDictamenRequest): Promise<void> => {
+    const res = await fetch(`${BASE}/api/twin/pre-dictamen/html`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`API ${res.status}: ${txt}`);
+    }
+    const html = await res.text();
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const win = window.open(url, "_blank", "noopener,noreferrer");
+    if (!win) {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `pre_dictamen_bcs2050_${Date.now()}.html`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  },
   simulate: (
     payload: {
       scope_id: string;

@@ -314,30 +314,6 @@ export const ArchitectureModal: React.FC<Props> = ({
                 ))}
               </div>
 
-              {/* Commercial Tiers */}
-              <div>
-                <p className="text-[11px] font-semibold text-[var(--hig-amber)] mb-2">
-                  {isEn ? "Commercial Licensing, Software & API Matrix" : "Matriz de Licencias, Software y APIs Comerciales"}
-                </p>
-                <div className="grid md:grid-cols-3 gap-3">
-                  {data.commercial_tiers.map((t) => (
-                    <div key={t.tier} className="hig-content-group rounded-2xl p-3.5 space-y-2">
-                      <div>
-                        <h4 className="font-semibold text-[var(--hig-ink)]">{t.tier}</h4>
-                        <p className="font-mono-num text-sm font-semibold text-[var(--hig-green)] mt-0.5">
-                          {t.budget_usd_yr} / {isEn ? "yr" : "año"}
-                        </p>
-                      </div>
-                      <ul className="space-y-1 text-[11px] text-[var(--hig-ink-2)] list-disc pl-4">
-                        {t.items.map((it) => (
-                          <li key={it}>{it}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
               {/* Open Source Stack */}
               <div>
                 <p className="text-[11px] font-semibold text-[var(--hig-green)] mb-2">
