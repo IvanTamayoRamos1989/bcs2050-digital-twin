@@ -1,0 +1,10 @@
+/*
+  X-Robots-Tag: noindex, nofollow
+  Referrer-Policy: same-origin
+
+/data/*
+  Cache-Control: public, max-age=300
+  Access-Control-Allow-Origin: *
+
+/data/*.pmtiles
+  Content-Type: application/octet-stream

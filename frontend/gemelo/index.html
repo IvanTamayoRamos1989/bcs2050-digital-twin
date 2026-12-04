@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Gemelo digital La Paz · Motor de planeación</title>
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <div class="marca"><strong>Gemelo digital La Paz</strong><span>Motor de planeación · framework provisional v0.1</span></div>
+  <div class="controles">
+    <label><input type="checkbox" id="t-3d" checked> Edificios 3D</label>
+    <label><input type="checkbox" id="t-cambios"> Solo cambios vs v0.1</label>
+    <label><input type="checkbox" id="t-sinzona"> Celdas sin zonificación</label>
+  </div>
+</header>
+<main>
+  <div id="mapa"></div>
+  <div id="leyenda"></div>
+  <div id="cargando">Cargando datos del gemelo…</div>
+  <aside>
+    <nav>
+      <button data-tab="escenario" class="activo">Escenario</button>
+      <button data-tab="reglas">Reglas F1</button>
+      <button data-tab="resultados">Resultados</button>
+      <button data-tab="guardados">Guardados</button>
+    </nav>
+
+    <section id="tab-escenario" class="tab activo">
+      <div class="fila">
+        <input id="esc-nombre" placeholder="Nombre del escenario">
+        <input id="esc-autor" placeholder="Autor">
+      </div>
+      <textarea id="esc-notas" rows="2" placeholder="Notas: supuesto, pregunta que responde…"></textarea>
+      <h3>Pesos por tipo</h3>
+      <div class="fila">
+        <select id="tipo-sel">
+          <option value="vivienda">Vivienda</option>
+          <option value="comercio">Comercio y servicios</option>
+          <option value="turismo">Turismo</option>
+          <option value="equipamiento">Equipamiento</option>
+        </select>
+        <button id="pesos-reset" class="sec">Restaurar pesos v0.1</button>
+      </div>
+      <div id="pesos"></div>
+      <p class="nota">Los pesos se normalizan para sumar 1 en cada tipo. Entre paréntesis, el peso efectivo.</p>
+      <h3>Reglas de decisión</h3>
+      <div class="slider"><label>Umbral mínimo de puntaje <b id="v-umbral"></b></label>
+        <input type="range" id="umbral" min="0.2" max="0.7" step="0.01"></div>
+      <div class="slider"><label>Completitud mínima <b id="v-compl"></b></label>
+        <input type="range" id="compl" min="0.5" max="1" step="0.01"></div>
+      <label class="chk"><input type="checkbox" id="paisaj"> Interés Paisajístico como zona restrictiva (decisión abierta)</label>
+      <div class="acciones">
+        <button id="b-guardar">Guardar escenario</button>
+        <button id="b-link" class="sec">Copiar enlace</button>
+        <button id="b-base" class="sec">Volver a base v0.1</button>
+      </div>
+      <div id="estado" class="nota"></div>
+    </section>
+
+    <section id="tab-reglas" class="tab">
+      <p class="nota">Compatibilidad zona → tipo (filtro F1). Es un borrador por validar contra los PDU; aquí puedes probar alternativas.</p>
+      <div id="reglas"></div>
+    </section>
+
+    <section id="tab-resultados" class="tab">
+      <div id="resumen"></div>
+      <div class="acciones">
+        <button id="b-csv" class="sec">Descargar celdas que cambian (CSV)</button>
+      </div>
+      <h3>Qué tiene cada criterio</h3>
+      <div id="criterios" class="nota"></div>
+    </section>
+
+    <section id="tab-guardados" class="tab">
+      <p class="nota">Los escenarios se guardan en este navegador. Para compartirlos usa «Copiar enlace» o exporta el archivo JSON.</p>
+      <div id="lista"></div>
+      <div class="acciones">
+        <button id="b-export" class="sec">Exportar todos (JSON)</button>
+        <label class="sec boton">Importar JSON<input type="file" id="f-import" accept=".json" hidden></label>
+      </div>
+    </section>
+  </aside>
+</main>
+<div id="toast"></div>
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/h3-js@4.1.0/dist/h3-js.umd.js"></script>
+<script src="motor.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
