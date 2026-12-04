@@ -1479,3 +1479,85 @@ def get_applicable_instruments(
             "by_status": by_status,
         },
     }
+
+
+def retrieve_instruments_by_jurisdiction_and_date(
+    *,
+    municipality_code: str,
+    query: str = "",
+    as_of_date: str | None = None,
+    sectors: list[str] | None = None,
+    language: str = "es",
+) -> dict[str, Any]:
+    """AI02 / TR10: Filter strictly by jurisdiction & effective date before ranking; never cross municipal borders."""
+    target_year = 2026
+    if as_of_date:
+        try:
+            target_year = int(str(as_of_date).strip()[:4])
+        except ValueError:
+            target_year = 2026
+
+    muni = str(municipality_code or "").strip()
+    if muni not in {"03001", "03002", "03003", "03008", "03009", "03"}:
+        return {
+            "municipality_code": muni,
+            "as_of_date": as_of_date or "2026-12-04",
+            "applicable_instruments": [],
+            "draft_or_superseded": [],
+            "documentary_gaps": [],
+            "unresolved_applicability": [f"Jurisdicción '{muni}' no reconocida en BCS (03001–03009)."],
+            "cross_municipality_isolated": True,
+        }
+
+    detected_sectors = list(sectors) if sectors else detect_planning_sectors(query)
+    applicable: list[dict[str, Any]] = []
+    draft_or_superseded: list[dict[str, Any]] = []
+    gaps: list[dict[str, Any]] = []
+    unresolved: list[str] = []
+
+    for item in PLANNING_INSTRUMENTS_CATALOG:
+        cve = str(item["scope_cvegeo"])
+        # Strict isolation: federal/state ('03') or exact target municipality ONLY — never a neighbor
+        if cve not in {"03", muni}:
+            continue
+        if detected_sectors and item["sector"] not in detected_sectors:
+            continue
+
+        eff_yr = int(item.get("effective_year") or 0)
+        compact = {
+            **_compact_instrument(item),
+            "effective_for_query_date": eff_yr <= target_year if eff_yr > 0 else False,
+            "query_target_year": target_year,
+        }
+
+        st = str(item["status"])
+        if st == "BRECHA_DOCUMENTAL":
+            gaps.append(compact)
+            unresolved.append(f"Brecha documental en {item['sector']}: {item['name']}")
+        elif st in {"PROPUESTA_CONSULTA", "APROBADO_SIN_BOGE", "SUPERSEDIDO", "RECHAZADO"}:
+            draft_or_superseded.append(compact)
+        elif eff_yr > target_year:
+            compact["temporal_status"] = f"NO_VIGENTE_EN_{target_year}"
+            draft_or_superseded.append(compact)
+        else:
+            applicable.append(compact)
+
+    applicable.sort(key=lambda d: (0 if d["scope_cvegeo"] == muni else 1, d["hierarchy_tier"], -int(d.get("effective_year") or 0)))
+    if muni != "03" and not any(x["scope_cvegeo"] == muni for x in applicable):
+        unresolved.append(
+            f"Sin instrumento municipal vigente filtrado para {MUNICIPALITY_NAMES.get(muni, muni)} en {target_year}; "
+            "no se sustituye con normas de municipios vecinos."
+        )
+
+    return {
+        "municipality_code": muni,
+        "municipality_name": MUNICIPALITY_NAMES.get(muni, muni),
+        "as_of_date": as_of_date or "2026-12-04",
+        "target_year": target_year,
+        "applicable_instruments": applicable,
+        "draft_or_superseded": draft_or_superseded,
+        "documentary_gaps": gaps,
+        "unresolved_applicability": unresolved,
+        "cross_municipality_isolated": True,
+        "prelacion_rules": list(PRELACION_RULES_EN if language == "en" else PRELACION_RULES_ES),
+    }

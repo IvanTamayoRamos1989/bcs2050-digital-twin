@@ -6,7 +6,7 @@ import { fmtNumber, humanizeCityName } from "../utils/formatters";
 
 interface SearchEntry {
   id: string;
-  group: "city" | "scope" | "tour";
+  group: "city" | "scope" | "tour" | "plan";
   title: string;
   subtitle: string;
   run: () => void;
@@ -22,6 +22,7 @@ interface Props {
   onCityJump: (citySlug: string) => void;
   onStartTour: (tourId: string) => void;
   onOpenChange?: (open: boolean) => void;
+  onSubmitSearchQuery?: (query: string) => void;
 }
 
 const SCOPE_LABELS: Record<string, { titleEs: string; titleEn: string; subtitleEs: string; subtitleEn: string }> = {
@@ -47,11 +48,13 @@ export const SpatialSearchField: React.FC<Props> = ({
   onCityJump,
   onStartTour,
   onOpenChange,
+  onSubmitSearchQuery,
 }) => {
   const isEn = language === "en";
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [hasKeyboardNav, setHasKeyboardNav] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -137,6 +140,76 @@ export const SpatialSearchField: React.FC<Props> = ({
       });
     }
 
+    // UX13/UX14: Indexed sub-localities & planning instruments
+    const extraLocalities: { id: string; title: string; subtitle: string; scopeId: string; cam: CameraPreset }[] = [
+      {
+        id: "loc:la_ribera",
+        title: "La Ribera",
+        subtitle: isEn ? "Los Cabos East Cape locality (03008)" : "Delegación Cabo del Este · Los Cabos (03008)",
+        scopeId: "03008",
+        cam: { lon: -109.546, lat: 23.599, zoom: 13.4, pitch: 48, bearing: 10 },
+      },
+      {
+        id: "loc:el_sargento",
+        title: "El Sargento / La Ventana",
+        subtitle: isEn ? "La Paz East Coast corridor (03003)" : "Corredor costero este · La Paz (03003)",
+        scopeId: "03003",
+        cam: { lon: -109.994, lat: 24.075, zoom: 12.8, pitch: 45, bearing: 0 },
+      },
+      {
+        id: "loc:puerto_san_carlos",
+        title: "Puerto San Carlos",
+        subtitle: isEn ? "Bahía Magdalena · Comondú (03001)" : "Bahía Magdalena · Comondú (03001)",
+        scopeId: "03001",
+        cam: { lon: -112.104, lat: 24.789, zoom: 13.0, pitch: 45, bearing: 0 },
+      },
+    ];
+    for (const loc of extraLocalities) {
+      list.push({
+        id: loc.id,
+        group: "scope",
+        title: loc.title,
+        subtitle: loc.subtitle,
+        run: () => onScopeChange(loc.scopeId, loc.cam),
+      });
+    }
+
+    const planEntries: { id: string; title: string; subtitle: string; scopeId: string }[] = [
+      {
+        id: "plan:poerbcs2026",
+        title: "POERBCS 2026 (Programa de Ordenamiento Ecológico Regional)",
+        subtitle: "BOGE 21-ene-2026 · Vigente Estatal",
+        scopeId: "03",
+      },
+      {
+        id: "plan:pmdu_lapaz",
+        title: "PMDU La Paz (2025) · Centro de Población",
+        subtitle: "Municipio La Paz (03003)",
+        scopeId: "03003",
+      },
+      {
+        id: "plan:pdu_loscabos",
+        title: "PDU Los Cabos 2ª Act. 2013 (Vigente; 3ª Act. 2025 rechazada)",
+        subtitle: "Municipio Los Cabos (03008)",
+        scopeId: "03008",
+      },
+      {
+        id: "plan:pmdu_comondu",
+        title: "PMDU Comondú Julio 2025 (SEDATU)",
+        subtitle: "Municipio Comondú (03001)",
+        scopeId: "03001",
+      },
+    ];
+    for (const pl of planEntries) {
+      list.push({
+        id: pl.id,
+        group: "plan",
+        title: pl.title,
+        subtitle: pl.subtitle,
+        run: () => onScopeChange(pl.scopeId, overview?.municipalities?.[pl.scopeId]?.camera || overview?.state.camera),
+      });
+    }
+
     const tourList =
       tours && tours.length > 0
         ? tours
@@ -174,6 +247,7 @@ export const SpatialSearchField: React.FC<Props> = ({
 
   useEffect(() => {
     setActiveIndex(0);
+    setHasKeyboardNav(false);
   }, [query]);
 
   const handleSelect = (entry: SearchEntry) => {
@@ -184,8 +258,9 @@ export const SpatialSearchField: React.FC<Props> = ({
 
   const cityResults = entries.filter((e) => e.group === "city");
   const scopeResults = entries.filter((e) => e.group === "scope");
+  const planResults = entries.filter((e) => e.group === "plan");
   const tourResults = entries.filter((e) => e.group === "tour");
-  const ordered = [...cityResults, ...scopeResults, ...tourResults];
+  const ordered = [...cityResults, ...scopeResults, ...planResults, ...tourResults];
 
   return (
     <div ref={containerRef} className="relative min-w-0">
@@ -221,22 +296,37 @@ export const SpatialSearchField: React.FC<Props> = ({
             <input
               ref={inputRef}
               type="text"
+              role="combobox"
+              aria-expanded={open}
+              aria-controls="bcs-spotlight-listbox"
+              aria-activedescendant={ordered[activeIndex] ? `search-opt-${ordered[activeIndex].id}` : undefined}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown" && ordered.length > 0) {
                   e.preventDefault();
+                  setHasKeyboardNav(true);
                   setActiveIndex((i) => (i + 1) % ordered.length);
                 } else if (e.key === "ArrowUp" && ordered.length > 0) {
                   e.preventDefault();
+                  setHasKeyboardNav(true);
                   setActiveIndex((i) => (i - 1 + ordered.length) % ordered.length);
-                } else if (e.key === "Enter" && ordered[activeIndex]) {
+                } else if (e.key === "Enter") {
                   e.preventDefault();
-                  handleSelect(ordered[activeIndex]);
+                  const trimmed = query.trim();
+                  if ((hasKeyboardNav || ordered.length === 1) && ordered[activeIndex]) {
+                    handleSelect(ordered[activeIndex]);
+                  } else if (trimmed && onSubmitSearchQuery) {
+                    onSubmitSearchQuery(trimmed);
+                    setQuery("");
+                    setOpenSync(false);
+                  } else if (ordered[activeIndex]) {
+                    handleSelect(ordered[activeIndex]);
+                  }
                 }
               }}
-              aria-label={isEn ? "Search city, municipality or corridor" : "Buscar ciudad, municipio o corredor"}
-              placeholder={isEn ? "Search city, municipality, tour..." : "Buscar ciudad, municipio, tour..."}
+              aria-label={isEn ? "Search city, municipality or plan" : "Buscar ciudad, municipio o instrumento"}
+              placeholder={isEn ? "Search La Ribera, La Paz, POERBCS..." : "Buscar La Ribera, La Paz, POERBCS..."}
               className="w-full bg-transparent text-[12px] text-[var(--hig-ink)] placeholder:text-[var(--hig-ink-3)] focus:outline-none"
             />
             {query && (
@@ -252,7 +342,7 @@ export const SpatialSearchField: React.FC<Props> = ({
           </div>
 
           {/* Grouped Results */}
-          <div className="twin-scroll max-h-[340px] overflow-y-auto space-y-2.5 pr-0.5">
+          <div id="bcs-spotlight-listbox" role="listbox" className="twin-scroll max-h-[340px] overflow-y-auto space-y-2.5 pr-0.5">
             {ordered.length === 0 ? (
               <p className="py-6 text-center text-[11.5px] text-[var(--hig-ink-3)]">
                 {isEn ? "No matching places or corridors." : "Sin resultados territoriales."}
@@ -261,7 +351,8 @@ export const SpatialSearchField: React.FC<Props> = ({
               <>
                 {[
                   { key: "city", label: isEn ? "3D Cities (9)" : "Ciudades 3D (9)", items: cityResults, icon: <Building2 className="h-3.5 w-3.5 text-[var(--hig-green)]" /> },
-                  { key: "scope", label: isEn ? "Municipalities & Corridors" : "Municipios y Corredores", items: scopeResults, icon: <Compass className="h-3.5 w-3.5 text-[var(--hig-accent)]" /> },
+                  { key: "scope", label: isEn ? "Municipalities & Localities" : "Municipios, Localidades y Corredores", items: scopeResults, icon: <Compass className="h-3.5 w-3.5 text-[var(--hig-accent)]" /> },
+                  { key: "plan", label: isEn ? "Planning Instruments" : "Instrumentos de Planeación", items: planResults, icon: <MapPin className="h-3.5 w-3.5 text-[var(--hig-cyan)]" /> },
                   { key: "tour", label: isEn ? "3D Aerial Tours" : "Recorridos Aéreos 3D", items: tourResults, icon: <Film className="h-3.5 w-3.5 text-[#BF5AF2]" /> },
                 ].map(
                   (section) =>
@@ -277,6 +368,9 @@ export const SpatialSearchField: React.FC<Props> = ({
                             return (
                               <button
                                 key={item.id}
+                                id={`search-opt-${item.id}`}
+                                role="option"
+                                aria-selected={isActive}
                                 type="button"
                                 onClick={() => handleSelect(item)}
                                 className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors cursor-pointer ${

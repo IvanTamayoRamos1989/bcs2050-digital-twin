@@ -5,8 +5,9 @@ import { ChallengeLayerDock } from "./components/ChallengeLayerDock";
 import { CitizenScorecardPanel } from "./components/CitizenScorecardPanel";
 import { ParticipationPanel } from "./components/ParticipationPanel";
 import { PhaseTelemetryPanel } from "./components/PhaseTelemetryPanel";
+import { TerritorialFallback2D } from "./components/TerritorialFallback2D";
 import { TopCommandBar } from "./components/TopCommandBar";
-import { WebGLErrorBoundary } from "./components/WebGLErrorBoundary";
+import { WebGLErrorBoundary, detectWebGLSupport } from "./components/WebGLErrorBoundary";
 import {
   buildShareableUrl,
   deriveScopeFromCoords,
@@ -36,6 +37,7 @@ import type {
   CitizenPin,
   ClientConfigResponse,
   CorridorPreset,
+  DecisionCaseRecord,
   EngineMode,
   GoalGapResponse,
   H3ResolutionMode,
@@ -54,6 +56,7 @@ import type {
   SensorThingRecord,
   SimulationResponse,
   TrackedTarget,
+  ValidationReportResponse,
   ViewMode,
 } from "./types/twin";
 
@@ -237,9 +240,18 @@ export const App: React.FC = () => {
   });
   const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
   const [compareAbOpen, setCompareAbOpen] = useState<boolean>(false);
+  const [webglEnabled, setWebglEnabled] = useState<boolean>(() => detectWebGLSupport());
+  const [validationOpen, setValidationOpen] = useState<boolean>(false);
+  const [validationReport, setValidationReport] = useState<ValidationReportResponse | null>(null);
+  const [casesOpen, setCasesOpen] = useState<boolean>(false);
+  const [decisionCases, setDecisionCases] = useState<DecisionCaseRecord[]>([]);
+  const [caseSaving, setCaseSaving] = useState<boolean>(false);
+  const [caseTitleInput, setCaseTitleInput] = useState<string>("");
   const [toastAction, setToastAction] = useState<{ label: string; fn: () => void } | null>(null);
 
   const physicsRunTokenRef = useRef<number>(0);
+  const simReqSeqRef = useRef<number>(0);
+  const inspectReqSeqRef = useRef<number>(0);
   const preChatLayersRef = useRef<LayerVisibility | null>(null);
   const agebHighlightTimerRef = useRef<number | null>(null);
   const simCacheRef = useRef<Map<string, SimulationResponse>>(new Map());
@@ -542,6 +554,7 @@ export const App: React.FC = () => {
     if (simAbortRef.current) simAbortRef.current.abort();
     const ctrl = new AbortController();
     simAbortRef.current = ctrl;
+    const seq = ++simReqSeqRef.current;
     setSimLoading(true);
     setSimProgressPct(16);
 
@@ -563,7 +576,7 @@ export const App: React.FC = () => {
         ctrl.signal,
       )
         .then((res) => {
-          if (ctrl.signal.aborted) return;
+          if (ctrl.signal.aborted || seq !== simReqSeqRef.current) return;
           simCacheRef.current.set(cacheKey, res);
           setSimulation((prev) => {
             if (prev && prev.scenario_meta.title !== res.scenario_meta.title) {
@@ -579,11 +592,11 @@ export const App: React.FC = () => {
           setSimProgressPct(100);
         })
         .catch((err) => {
-          if (!ctrl.signal.aborted) console.warn("Simulation error:", err);
+          if (!ctrl.signal.aborted && seq === simReqSeqRef.current) console.warn("Simulation error:", err);
         })
         .finally(() => {
           window.clearInterval(progressTimer);
-          if (!ctrl.signal.aborted) setSimLoading(false);
+          if (!ctrl.signal.aborted && seq === simReqSeqRef.current) setSimLoading(false);
         });
     }, 80);
     return () => {
@@ -708,8 +721,10 @@ export const App: React.FC = () => {
       if (!preserveTrackedTarget) {
         setTrackedTarget(null);
       }
+      const seq = ++inspectReqSeqRef.current;
       TwinAPI.inspect({ lon, lat, building_pk: buildingPk, ageb_cvegeo: agebCvegeo })
         .then((res) => {
+          if (seq !== inspectReqSeqRef.current) return;
           const resolvedElev =
             terrainElevM != null
               ? Math.round(terrainElevM)
@@ -1220,15 +1235,38 @@ export const App: React.FC = () => {
         {language === "en" ? "Skip to 3D map content" : "Saltar al mapa 3D principal"}
       </a>
 
-      {/* Edge-to-Edge Full-Bleed Dual-Engine 3D Spatial Canvas */}
+      {/* Edge-to-Edge Full-Bleed Dual-Engine 3D Spatial Canvas or 2D Territorial Fallback (UX01) */}
       <main id="main-content" tabIndex={-1} className="absolute inset-0 h-full w-full">
-        {engineMode === "deck3d" ? (
+        {!webglEnabled ? (
+          <TerritorialFallback2D
+            overview={overview}
+            scopeId={scopeId}
+            onScopeChange={handleScopeChange}
+            layers={layers}
+            language={language}
+            onRetryWebGL={() => {
+              if (detectWebGLSupport()) setWebglEnabled(true);
+              else showToast(language === "en" ? "WebGL unavailable in this browser session" : "WebGL no disponible en esta sesión");
+            }}
+          />
+        ) : engineMode === "deck3d" ? (
           <WebGLErrorBoundary
             fallbackTitle={
               language === "en"
                 ? "Analytical 3D Viewer (MapLibre + deck.gl)"
                 : "Visor 3D Analítico (MapLibre + deck.gl)"
             }
+            renderFallback={(msg, retry) => (
+              <TerritorialFallback2D
+                overview={overview}
+                scopeId={scopeId}
+                onScopeChange={handleScopeChange}
+                layers={layers}
+                language={language}
+                errorMessage={msg}
+                onRetryWebGL={retry}
+              />
+            )}
           >
             <AnalyticsMap3D
               cameraTarget={cameraTarget}
@@ -1428,6 +1466,20 @@ export const App: React.FC = () => {
           setArchInitialSection("governance");
           setArchMounted(true);
           setArchOpen(true);
+        }}
+        scenarioName={scenarioName}
+        onOpenCasesModal={() => {
+          setCasesOpen(true);
+          TwinAPI.listCases()
+            .then((r) => setDecisionCases(r.cases || []))
+            .catch(() => {});
+        }}
+        onSubmitSearchQuery={(q) => {
+          showToast(
+            language === "en"
+              ? `No direct locality match for "${q}". Open AI Strategist (/) to query.`
+              : `Sin localidad exacta para "${q}". Puedes consultarlo en Estratega IA (/).`,
+          );
         }}
         chatOpen={chatOpen}
         onToggleChat={handleToggleChat}
@@ -1664,6 +1716,14 @@ export const App: React.FC = () => {
               setPickIsochroneOriginMode(false);
             }}
             onFlyTo={(cam) => navigateToLocation({ cam, preserveSelection: true })}
+            onOpenValidationReport={() => {
+              setValidationOpen(true);
+              if (!validationReport) {
+                TwinAPI.getValidationReport(language)
+                  .then(setValidationReport)
+                  .catch(() => {});
+              }
+            }}
           />
         )}
 
@@ -1698,6 +1758,27 @@ export const App: React.FC = () => {
             scenarioName={scenarioName}
             language={language}
             leftSidebarOpen={!leftCollapsed}
+            activeAnalysisId={simulation?.analysis_id || null}
+            selectedFeatureContext={
+              inspection
+                ? {
+                    ageb_cvegeo: inspection.ageb?.cvegeo_ageb,
+                    municipality_code: inspection.ageb?.municipality_code,
+                    municipality_name: inspection.ageb?.municipality_name,
+                    building_id: inspection.building?.building_id,
+                    land_use: inspection.zoning?.land_use_code,
+                    aquifer_name: inspection.aquifer?.aquifer_name,
+                    aquifer_dma_hm3: inspection.aquifer?.dma_2023_hm3,
+                  }
+                : null
+            }
+            selectedFeatureLabel={
+              inspection?.building?.building_id
+                ? `${inspection.ageb?.municipality_name || scopeId} · ${inspection.ageb?.cvegeo_ageb || "Edificio"}`
+                : inspection?.ageb?.cvegeo_ageb
+                  ? `AGEB ${inspection.ageb.cvegeo_ageb} (${inspection.ageb.municipality_name})`
+                  : null
+            }
             onFlyTo={(cam) => navigateToLocation({ cam, preserveSelection: true })}
             onApplyMapAction={handleApplyMapAction}
             onClearMapHighlight={clearAiOverlay}
@@ -1712,6 +1793,7 @@ export const App: React.FC = () => {
             open={archOpen}
             onClose={() => setArchOpen(false)}
             language={language}
+            scopeId={scopeId}
             currentBbox={viewportBbox}
             currentZoom={viewportZoom}
             corridors={corridors}
@@ -1881,7 +1963,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* X-38 Side-by-Side Split A/B Scenario Comparison Modal */}
+      {/* X-38 Side-by-Side Split A/B Scenario Comparison Modal (Wide UX09) */}
       {compareAbOpen && pinnedScenario && simulation && (
         <div
           role="dialog"
@@ -1891,7 +1973,7 @@ export const App: React.FC = () => {
           onClick={() => setCompareAbOpen(false)}
         >
           <div
-            className="hig-glass-popover w-full max-w-3xl rounded-2xl border border-[var(--hig-border)] p-5 shadow-2xl"
+            className="hig-glass-popover w-full max-w-4xl max-h-[88vh] overflow-y-auto rounded-2xl border border-[var(--hig-border)] p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-[var(--hig-border)] pb-3">
@@ -1937,7 +2019,7 @@ export const App: React.FC = () => {
                         k: language === "en" ? "Aquifer Balance" : "Balance Acuífero",
                         av: a.aquifer_effective_balance_hm3_yr,
                         bv: b.aquifer_effective_balance_hm3_yr,
-                        unit: "hm³/yr",
+                        unit: language === "en" ? "hm³/yr" : "hm³/año",
                         dec: 2,
                       },
                       {
@@ -1982,7 +2064,7 @@ export const App: React.FC = () => {
                           </td>
                           <td
                             className={`py-2 pl-3 text-right font-semibold ${
-                              d > 0 ? "text-[var(--hig-emerald)]" : d < 0 ? "text-[var(--hig-red)]" : "text-[var(--hig-ink-2)]"
+                              d > 0 ? "text-[var(--hig-green)]" : d < 0 ? "text-[var(--hig-red)]" : "text-[var(--hig-ink-2)]"
                             }`}
                           >
                             {d > 0 ? "+" : ""}
@@ -1994,6 +2076,194 @@ export const App: React.FC = () => {
                   })()}
                 </tbody>
               </table>
+            </div>
+            {simulation.water_ledger && (
+              <div className="mt-4 rounded-xl bg-[var(--hig-pill-bg)] p-3 text-[11px] text-[var(--hig-ink-2)]">
+                <span className="font-semibold text-[var(--hig-ink)]">
+                  {language === "en" ? "Reconciled Water Ledger:" : "Libro Contable Hídrico Conciliado:"}
+                </span>{" "}
+                {language === "en" ? "Reconciled balance:" : "Balance conciliado:"}{" "}
+                {String((simulation.water_ledger as Record<string, unknown>).reconciled_balance_hm3_yr ?? "-")} {language === "en" ? "hm³/yr" : "hm³/año"} ·{" "}
+                {String((simulation.water_ledger as Record<string, unknown>).binding_supply_condition ?? "")}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TR12 Substantive Validation Report Drawer */}
+      {validationOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={language === "en" ? "Validation & Calibration Report" : "Informe de Validación y Calibración"}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          onClick={() => setValidationOpen(false)}
+        >
+          <div
+            className="hig-glass-popover w-full max-w-3xl max-h-[86vh] overflow-y-auto rounded-2xl border border-[var(--hig-border)] p-5 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--hig-border)] pb-3">
+              <div>
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--hig-cyan)]">
+                  {validationReport?.work_item_status.standard || "ISO/AWI 23247-8 (Stage 20.00)"}
+                </p>
+                <h2 className="text-[15px] font-bold text-[var(--hig-ink)]">
+                  {language === "en" ? "Calibration, Sensitivity & Validation Report" : "Informe de Calibración, Sensibilidad y Validación"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setValidationOpen(false)}
+                className="rounded-lg border border-[var(--hig-border)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--hig-ink)]"
+              >
+                {language === "en" ? "Close" : "Cerrar"}
+              </button>
+            </div>
+            {validationReport ? (
+              <div className="space-y-3 text-[11.5px]">
+                <p className="rounded-xl bg-[#FF9F0A]/12 p-3 text-[var(--hig-amber)]">
+                  {validationReport.work_item_status.disclosure}
+                </p>
+                <div className="grid sm:grid-cols-2 gap-2.5">
+                  {validationReport.calibration_summary.map((c) => (
+                    <div key={c.module} className="rounded-xl border border-[var(--hig-border)] bg-[var(--hig-pill-bg)] p-3 space-y-1">
+                      <p className="font-semibold text-[var(--hig-ink)]">{c.module}</p>
+                      <p className="font-mono-num text-[var(--hig-cyan)] font-semibold">{c.metric}: {String(c.value)}</p>
+                      <p className="text-[10.5px] text-[var(--hig-ink-2)]">{c.dataset}</p>
+                      <p className="text-[10px] text-[var(--hig-ink-3)]">{c.limitation}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <p className="text-[12px] text-[var(--hig-ink-2)]">
+                {language === "en" ? "Loading validation report..." : "Cargando informe de validación..."}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* UX15 Decision Cases Persistence Modal */}
+      {casesOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={language === "en" ? "Decision Cases Workspace" : "Casos de Decisión"}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          onClick={() => setCasesOpen(false)}
+        >
+          <div
+            className="hig-glass-popover w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl border border-[var(--hig-border)] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[var(--hig-border)] pb-3">
+              <div>
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--hig-accent)]">
+                  {language === "en" ? "Reproducible Case Workspace" : "Casos de Decisión Reproducibles"}
+                </p>
+                <h2 className="text-[15px] font-bold text-[var(--hig-ink)]">
+                  {language === "en" ? "Save or Reopen Territorial Analysis" : "Guardar o Reabrir Análisis Territorial"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCasesOpen(false)}
+                className="rounded-lg border border-[var(--hig-border)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--hig-ink)]"
+              >
+                {language === "en" ? "Close" : "Cerrar"}
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const t = caseTitleInput.trim() || `${scenarioName} · ${scopeId} (${targetYear})`;
+                setCaseSaving(true);
+                try {
+                  const saved = await TwinAPI.saveCase({
+                    title: t,
+                    question: `Análisis ${scenarioName} en ámbito ${scopeId} horizonte ${targetYear}`,
+                    scope_id: scopeId,
+                    geography_ids: [scopeId],
+                    scenario_id: scenarioName,
+                    analysis_id: simulation?.analysis_id || null,
+                    project_assumptions: customLevers,
+                    conclusion: simulation ? `SDI 2050: ${simulation.sdi_score_2050}` : "",
+                  });
+                  setDecisionCases((prev) => [saved, ...prev.filter((c) => c.case_id !== saved.case_id)]);
+                  setCaseTitleInput("");
+                  showToast(language === "en" ? "Decision case saved" : "Caso guardado");
+                } finally {
+                  setCaseSaving(false);
+                }
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                value={caseTitleInput}
+                onChange={(e) => setCaseTitleInput(e.target.value)}
+                placeholder={language === "en" ? "Case title (e.g. La Paz Infill + PTAR 2050)" : "Título del caso (ej. La Paz Infill + PTAR 2050)"}
+                className="ios-input flex-1 rounded-xl px-3 py-2 text-[12px]"
+              />
+              <button
+                type="submit"
+                disabled={caseSaving}
+                className="rounded-xl bg-[var(--hig-accent)] px-4 py-2 text-[11.5px] font-semibold text-white hover:bg-[var(--hig-accent-hover)] disabled:opacity-50 cursor-pointer"
+              >
+                {caseSaving ? "..." : language === "en" ? "Save Current" : "Guardar Actual"}
+              </button>
+            </form>
+            <div className="space-y-2">
+              {decisionCases.length === 0 ? (
+                <p className="text-[11.5px] text-[var(--hig-ink-2)]">
+                  {language === "en" ? "No saved cases yet." : "Aún no hay casos guardados."}
+                </p>
+              ) : (
+                decisionCases.map((c) => (
+                  <div key={c.case_id} className="rounded-xl border border-[var(--hig-border)] bg-[var(--hig-pill-bg)] p-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[var(--hig-ink)] truncate">{c.title}</p>
+                      <p className="text-[10px] text-[var(--hig-ink-2)]">
+                        {c.scope_id} · {c.scenario_id} · {c.review_state}
+                        {c.analysis_id ? ` · ${c.analysis_id}` : ""}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleScopeChange(c.scope_id);
+                          setScenarioName(c.scenario_id);
+                          if (c.project_assumptions && Object.keys(c.project_assumptions).length > 0) {
+                            const numLevers: Record<string, number> = {};
+                            Object.entries(c.project_assumptions).forEach(([k, v]) => {
+                              if (typeof v === "number") numLevers[k] = v;
+                            });
+                            setCustomLevers(numLevers);
+                          }
+                          setCasesOpen(false);
+                        }}
+                        className="rounded-lg bg-[var(--hig-accent)]/15 px-2.5 py-1 text-[10.5px] font-semibold text-[var(--hig-accent)] cursor-pointer"
+                      >
+                        {language === "en" ? "Load" : "Abrir"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const updated = await TwinAPI.resetCaseAssumptions(c.case_id);
+                          setDecisionCases((prev) => prev.map((x) => (x.case_id === updated.case_id ? updated : x)));
+                        }}
+                        className="rounded-lg border border-[var(--hig-border)] px-2 py-1 text-[10px] text-[var(--hig-ink-2)] cursor-pointer"
+                      >
+                        {language === "en" ? "Reset Assumptions" : "Limpiar Supuestos"}
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>

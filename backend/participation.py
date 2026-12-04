@@ -607,6 +607,8 @@ def get_governance_summary(language: str = "es") -> dict[str, Any]:
             "participation_pre_moderation": True,
             "wcag_21_aa_accessible_ui": True,
         },
+        "validation_report_url": "/api/twin/validation/report",
+        "integration_readiness": __import__("backend.evidence_contract", fromlist=["get_integration_readiness_register"]).get_integration_readiness_register(language),
         "third_party_licenses": (
             [
                 {

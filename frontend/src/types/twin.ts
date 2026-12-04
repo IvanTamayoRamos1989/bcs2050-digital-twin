@@ -565,6 +565,8 @@ export interface ScenarioDataConstraints {
 }
 
 export interface SimulationResponse {
+  analysis_id?: string;
+  baseline_id?: string;
   scope_id: string;
   scope_name: string;
   scope_level: string;
@@ -585,6 +587,13 @@ export interface SimulationResponse {
   ageb_deltas: Record<string, { height_multiplier: number; projected_solar_mw: number; water_relief_factor: number }>;
   vvuq?: VvuqMetadata;
   data_constraints?: ScenarioDataConstraints;
+  water_ledger?: Record<string, unknown>;
+  bess_sizing?: Record<string, unknown>;
+  grid_hosting_detail?: Record<string, unknown>;
+  suds_catchment_response?: Record<string, unknown>;
+  coverage?: CoverageResponse;
+  analysis_contract?: Record<string, unknown>;
+  infill_waterfall?: Record<string, unknown>;
 }
 
 export interface GoalGapResponse {
@@ -714,6 +723,9 @@ export interface ChatCitation {
   page_or_section?: string | null;
   distance?: number | null;
   excerpt?: string | null;
+  supports_claim?: boolean;
+  version?: string | null;
+  evidence_classification?: Record<string, unknown>;
 }
 
 export interface ChatMapLegendItem {
@@ -790,6 +802,18 @@ export interface ChatMapAction {
   } | null;
 }
 
+export interface ChatAssessmentContract {
+  status: string;
+  conclusion: string;
+  scope_geography: string[];
+  scope_name: string;
+  scenario_or_baseline: string;
+  synthesis_disclosure: string;
+  evidence_used: Record<string, unknown>[];
+  unresolved_items: { id?: string; title?: string; summary?: string }[];
+  recommended_actions: string[];
+}
+
 export interface ChatResponse {
   query: string;
   scope_id: string;
@@ -806,6 +830,68 @@ export interface ChatResponse {
   map_action?: ChatMapAction | null;
   cited_locations?: CitedLocation[];
   lineage: string[];
+  verification_status?: string;
+  verification_badge?: string;
+  assessment?: ChatAssessmentContract;
+  active_analysis_id?: string | null;
+}
+
+export interface ValidationReportResponse {
+  report_id: string;
+  generated_at_utc: string;
+  work_item_status: {
+    standard: string;
+    stage: string;
+    disclosure: string;
+  };
+  calibration_summary: {
+    module: string;
+    dataset: string;
+    metric: string;
+    value: string | number;
+    limitation: string;
+  }[];
+  eic_2025_benchmark: Record<string, unknown>;
+  p10_p90_definition: Record<string, unknown>;
+}
+
+export interface CoverageResponse {
+  scope_id: string;
+  scope_name: string;
+  overall_status: "COMPLETE" | "PARTIAL" | "INCOMPLETE" | string;
+  datasets: Record<string, string>;
+  material_gaps: string[];
+}
+
+export interface ReadinessItem {
+  id: string;
+  name: string;
+  readiness_state: string;
+  state_label: string;
+  evidence_url: string;
+  limitation: string;
+}
+
+export interface DecisionCaseRecord {
+  case_id: string;
+  access_scope: string;
+  title: string;
+  question: string;
+  scope_id: string;
+  geography_ids: string[];
+  scenario_id: string;
+  analysis_id?: string | null;
+  project_assumptions: Record<string, unknown>;
+  verified_facts: Record<string, unknown>[];
+  alternatives: Record<string, unknown>[];
+  unresolved_items: { id?: string; title?: string; status?: string; evidence_ref?: string }[];
+  responsible_actors: string[];
+  next_actions: string[];
+  conclusion: string;
+  review_state: "draft" | "reviewed" | "issued" | string;
+  recalculation_required?: boolean;
+  created_at_utc: string;
+  updated_at_utc: string;
 }
 
 export interface AerialTourWaypoint {
@@ -1096,6 +1182,8 @@ export interface GovernanceSummaryResponse {
   technical_controls: Record<string, boolean>;
   third_party_licenses?: ThirdPartyLicenseItem[];
   documents: GovernanceDocumentSpec[];
+  validation_report_url?: string;
+  integration_readiness?: ReadinessItem[];
 }
 
 export interface ParamCatalogEntry {

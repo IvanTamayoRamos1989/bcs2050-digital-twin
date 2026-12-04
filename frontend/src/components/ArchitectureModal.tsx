@@ -1,13 +1,20 @@
 import React, { useEffect, useState } from "react";
-import { Box, CheckCircle2, CircleDashed, Cpu, Download, FileJson, Film, Hexagon, ShieldCheck, X } from "lucide-react";
+import { Box, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, Cpu, Download, FileJson, Film, Hexagon, ShieldCheck, X } from "lucide-react";
 import { TwinAPI } from "../api/client";
-import type { ArchitectureResponse, CorridorPreset, GovernanceSummaryResponse, MetadataCatalogResponse } from "../types/twin";
+import type {
+  ArchitectureResponse,
+  CorridorPreset,
+  GovernanceSummaryResponse,
+  MetadataCatalogResponse,
+  ValidationReportResponse,
+} from "../types/twin";
 import { humanizeCapability } from "../utils/formatters";
 
 interface Props {
   open: boolean;
   onClose: () => void;
   language?: "es" | "en";
+  scopeId?: string;
   currentBbox?: [number, number, number, number] | null;
   currentZoom?: number;
   corridors?: Record<string, CorridorPreset>;
@@ -15,10 +22,22 @@ interface Props {
   onStartTour?: (tourId: string) => void;
 }
 
+function defaultCorridorForScope(scopeId?: string, corridors?: Record<string, CorridorPreset>): string {
+  if (scopeId && corridors) {
+    const match = Object.values(corridors).find((c) => c.scope_id === scopeId);
+    if (match) return match.id;
+  }
+  if (scopeId === "03003") return "la_paz_malecon";
+  if (scopeId === "03009") return "loreto_centro";
+  if (scopeId === "03008") return "el_tezal";
+  return "el_tezal";
+}
+
 export const ArchitectureModal: React.FC<Props> = ({
   open,
   onClose,
   language = "en",
+  scopeId = "03",
   currentBbox,
   currentZoom = 6.4,
   corridors,
@@ -29,12 +48,16 @@ export const ArchitectureModal: React.FC<Props> = ({
   const [data, setData] = useState<ArchitectureResponse | null>(null);
   const [metaCatalog, setMetaCatalog] = useState<MetadataCatalogResponse | null>(null);
   const [governance, setGovernance] = useState<GovernanceSummaryResponse | null>(null);
+  const [validationReport, setValidationReport] = useState<ValidationReportResponse | null>(null);
+  const [showValidationReport, setShowValidationReport] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [selectedCorridor, setSelectedCorridor] = useState<string>("el_tezal");
+  const [selectedCorridor, setSelectedCorridor] = useState<string>(() => defaultCorridorForScope(scopeId, corridors));
+  const [corridorOverridden, setCorridorOverridden] = useState(false);
   const [activeTab, setActiveTab] = useState<"governance" | "cad">(initialSection);
   const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
   const [loadedLang, setLoadedLang] = useState<string>("");
   const [plannerToken, setPlannerToken] = useState<string>(() => TwinAPI.getStoredPlannerToken());
+  const [showTokenEntry, setShowTokenEntry] = useState<boolean>(() => Boolean(TwinAPI.getStoredPlannerToken()));
   const [exportNotice, setExportNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [downloadingKind, setDownloadingKind] = useState<string | null>(null);
 
@@ -51,6 +74,7 @@ export const ArchitectureModal: React.FC<Props> = ({
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      setShowTokenEntry(true);
       setExportNotice({
         tone: "err",
         text: msg.includes("401")
@@ -65,8 +89,15 @@ export const ArchitectureModal: React.FC<Props> = ({
   };
 
   useEffect(() => {
-    if (open) setActiveTab(initialSection);
-  }, [open, initialSection]);
+    if (open) {
+      setActiveTab(initialSection);
+      if (!corridorOverridden) {
+        setSelectedCorridor(defaultCorridorForScope(scopeId, corridors));
+      }
+    } else {
+      setCorridorOverridden(false);
+    }
+  }, [open, initialSection, scopeId, corridors, corridorOverridden]);
 
   useEffect(() => {
     if (!open) return;
@@ -79,6 +110,9 @@ export const ArchitectureModal: React.FC<Props> = ({
       TwinAPI.getGovernanceSummary(language)
         .then(setGovernance)
         .catch((err) => console.warn("Governance summary unavailable:", err));
+      TwinAPI.getValidationReport(language)
+        .then(setValidationReport)
+        .catch((err) => console.warn("Validation report unavailable:", err));
     }
     if (!metaCatalog) {
       TwinAPI.getMetadata()
@@ -281,6 +315,61 @@ export const ArchitectureModal: React.FC<Props> = ({
                   ))}
                 </div>
 
+                {governance?.integration_readiness && governance.integration_readiness.length > 0 && (
+                  <div className="mt-3 space-y-1.5 border-t border-[var(--hig-divider)] pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[10.5px] font-semibold text-[var(--hig-ink)]">
+                        {isEn ? "Integration Readiness Register (TR14)" : "Registro de Madurez de Integraciones (TR14)"}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowValidationReport((v) => !v)}
+                        className="rounded-full bg-[var(--hig-accent)]/15 px-2.5 py-0.5 text-[10px] font-semibold text-[var(--hig-accent)] hover:bg-[var(--hig-accent)]/25 cursor-pointer"
+                      >
+                        {showValidationReport
+                          ? isEn ? "Hide Validation Report" : "Ocultar Informe Validación"
+                          : isEn ? "Open Validation Report (TR12)" : "Ver Informe de Validación (TR12)"}
+                      </button>
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-2">
+                      {governance.integration_readiness.map((item) => (
+                        <div key={item.id} className="rounded-xl bg-[var(--hig-pill-bg)] p-2.5 space-y-0.5 text-[10px]">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <p className="font-semibold text-[var(--hig-ink)] truncate">{item.name}</p>
+                            <span className="rounded px-1.5 py-0.5 font-mono-num text-[9px] font-semibold uppercase bg-[var(--hig-accent)]/15 text-[var(--hig-accent)]">
+                              {item.readiness_state}
+                            </span>
+                          </div>
+                          <p className="text-[var(--hig-ink-2)]">{item.state_label}</p>
+                          <p className="text-[var(--hig-ink-3)]">{item.limitation}</p>
+                        </div>
+                      ))}
+                    </div>
+                    {showValidationReport && validationReport && (
+                      <div className="mt-2 rounded-xl border border-[var(--hig-border)] bg-[var(--hig-bg)] p-3 space-y-2 text-[10.5px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-[var(--hig-ink)]">
+                            {validationReport.report_id} · {validationReport.work_item_status.standard} ({validationReport.work_item_status.stage})
+                          </span>
+                          <span className="font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">
+                            {validationReport.generated_at_utc}
+                          </span>
+                        </div>
+                        <p className="text-[var(--hig-ink-2)]">{validationReport.work_item_status.disclosure}</p>
+                        <div className="grid sm:grid-cols-2 gap-1.5">
+                          {validationReport.calibration_summary.map((row) => (
+                            <div key={row.module} className="rounded-lg bg-[var(--hig-pill-bg)] p-2">
+                              <p className="font-semibold text-[var(--hig-ink)]">{row.module}</p>
+                              <p className="font-mono-num text-[var(--hig-cyan)]">{row.metric}: {String(row.value)}</p>
+                              <p className="text-[9.5px] text-[var(--hig-ink-3)]">{row.limitation}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {governance?.third_party_licenses && governance.third_party_licenses.length > 0 && (
                   <div className="mt-3 space-y-1.5 border-t border-[var(--hig-divider)] pt-3">
                     <p className="text-[10.5px] font-semibold text-[var(--hig-ink)]">
@@ -426,7 +515,10 @@ export const ArchitectureModal: React.FC<Props> = ({
                     <select
                       aria-label={isEn ? "Corridor or view to export" : "Corredor o vista a exportar"}
                       value={selectedCorridor}
-                      onChange={(e) => setSelectedCorridor(e.target.value)}
+                      onChange={(e) => {
+                        setCorridorOverridden(true);
+                        setSelectedCorridor(e.target.value);
+                      }}
                       className="ios-input rounded-full px-3 py-1.5 text-[11px] font-medium cursor-pointer"
                     >
                       {corridorList.length > 0 ? (
@@ -472,28 +564,79 @@ export const ArchitectureModal: React.FC<Props> = ({
                   </p>
                 )}
 
-                <div className="rounded-xl bg-[var(--hig-pill-bg)] p-2.5 space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[10.5px] font-semibold text-[var(--hig-ink)]">
+                {/* UX10 / GIS11: Canonical Export Preview + Analytical Selection GeoJSON/CSV */}
+                <div className="rounded-xl border border-[var(--hig-border)] bg-[var(--hig-bg)] p-3 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+                  <div>
+                    <p className="font-semibold text-[var(--hig-ink)]">
+                      {isEn ? "Active Export Scope Preview:" : "Vista Previa del Ámbito de Exportación:"}{" "}
+                      <span className="text-[var(--hig-accent)]">{exportLabel}</span> ({scopeId})
+                    </p>
+                    <p className="text-[10px] text-[var(--hig-ink-2)]">
                       {isEn
-                        ? "Tier-2 RBAC Authorization Token (SEPUIMM / IMPLAN / Team · G-08)"
-                        : "Token de Autorización RBAC Nivel 2 (SEPUIMM / IMPLAN / Equipo · G-08)"}
+                        ? "Exports include CRS metadata, provenance classification, and selected municipal bounds."
+                        : "Las descargas conservan CRS explícito (WGS84 / UTM 12N), clasificación de evidencia y ámbito municipal."}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <a
+                      href={TwinAPI.buildSelectionExportUrl({
+                        collection: "agebs",
+                        municipalities: scopeId && scopeId.length === 5 ? [scopeId] : undefined,
+                        fmt: "geojson",
+                      })}
+                      download
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-2.5 py-1 text-[10px] font-semibold text-[var(--hig-ink)]"
+                    >
+                      <FileJson className="h-3 w-3 text-[var(--hig-cyan)]" />
+                      Selection GeoJSON
+                    </a>
+                    <a
+                      href={TwinAPI.buildSelectionExportUrl({
+                        collection: "agebs",
+                        municipalities: scopeId && scopeId.length === 5 ? [scopeId] : undefined,
+                        fmt: "csv",
+                      })}
+                      download
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-2.5 py-1 text-[10px] font-semibold text-[var(--hig-ink)]"
+                    >
+                      <Download className="h-3 w-3 text-[var(--hig-green)]" />
+                      Selection CSV
+                    </a>
+                  </div>
+                </div>
+
+                {/* UX11: Collapsed institutional RBAC token entry */}
+                <div className="rounded-xl bg-[var(--hig-pill-bg)] p-2.5 space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowTokenEntry((s) => !s)}
+                    className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[var(--hig-ink)]">
+                      {showTokenEntry ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                      {isEn
+                        ? "Institutional Tier-2 Token (Optional for Technical CAD/BIM)"
+                        : "Token Institucional Nivel 2 (Opcional para CAD/BIM Técnico)"}
                     </span>
                     <span className="rounded-full bg-[#FF9F0A]/15 px-2 py-0.5 font-mono-num text-[9.5px] font-semibold text-[var(--hig-amber)]">
-                      {isEn ? "Anonymous DXF/BIM blocked (401)" : "Anónimos bloqueados (401)"}
+                      {plannerToken
+                        ? isEn ? "Token saved" : "Token cargado"
+                        : isEn ? "Protected" : "Acceso restringido"}
                     </span>
-                  </div>
-                  <input
-                    type="password"
-                    value={plannerToken}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setPlannerToken(val);
-                      TwinAPI.setStoredPlannerToken(val);
-                    }}
-                    placeholder={isEn ? "Enter X-BCS-Planner-Token for Tier-2 exports..." : "Ingresa X-BCS-Planner-Token para exportes Nivel 2..."}
-                    className="ios-input w-full rounded-lg px-2.5 py-1.5 font-mono-num text-[11px]"
-                  />
+                  </button>
+                  {showTokenEntry && (
+                    <input
+                      type="password"
+                      value={plannerToken}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPlannerToken(val);
+                        TwinAPI.setStoredPlannerToken(val);
+                      }}
+                      placeholder={isEn ? "Enter X-BCS-Planner-Token for Tier-2 exports..." : "Ingresa X-BCS-Planner-Token para exportes Nivel 2..."}
+                      className="ios-input w-full rounded-lg px-2.5 py-1.5 font-mono-num text-[11px]"
+                    />
+                  )}
                   {exportNotice && (
                     <p
                       className={`text-[10.5px] font-medium ${

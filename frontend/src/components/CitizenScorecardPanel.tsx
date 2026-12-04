@@ -116,12 +116,12 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
       ? { labelEs: "Estrés / Tandeo", labelEn: "Deficit · Rationed", cls: "bg-[#FF453A]/15 text-[var(--hig-red)]" }
       : (aquiferDma != null && aquiferDma < 0) || carrying < 75
         ? { labelEs: "Atención Tandeo", labelEn: "Watch · Constrained", cls: "bg-[#FF9F0A]/15 text-[var(--hig-amber)]" }
-        : { labelEs: "Equilibrado", labelEn: "Balanced Supply", cls: "bg-[#64D2FF]/15 text-[var(--hig-cyan)]" };
+        : { labelEs: "Equilibrio Municipal (sin red local)", labelEn: "Municipal Balance (no pipe grid)", cls: "bg-[#64D2FF]/15 text-[var(--hig-cyan)]" };
 
   const riskGrade =
     surgePct >= 20
-      ? { labelEs: "Zona Baja / Arroyo", labelEn: "Low-Lying Zone", cls: "bg-[#FF9F0A]/15 text-[var(--hig-amber)]" }
-      : { labelEs: "Cota Segura (+6 m)", labelEn: "Elevated Safe (+6 m)", cls: "bg-[#30D158]/15 text-[var(--hig-green)]" };
+      ? { labelEs: "Tamizaje DEM Bajo (<6 m)", labelEn: "Low DEM Screening (<6 m)", cls: "bg-[#FF9F0A]/15 text-[var(--hig-amber)]" }
+      : { labelEs: "Tamizaje DEM >6 m (estático)", labelEn: "Static DEM >6 m screening", cls: "bg-[#30D158]/15 text-[var(--hig-green)]" };
 
   return (
     <aside
@@ -178,11 +178,11 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
           <p className="text-[11px] leading-relaxed text-[var(--hig-ink-2)]">
             {inspection
               ? isEn
-                ? `Showing aggregated neighborhood data around the point you clicked (${zoneName}).`
-                : `Mostrando indicadores ciudadanos de la zona seleccionada en el mapa 3D (${zoneName}).`
+                ? `Showing local neighborhood diagnostics around the point you clicked (${zoneName}).`
+                : `Mostrando indicadores locales de la zona seleccionada en el mapa 3D (${zoneName}).`
               : isEn
-                ? `Click any street or building on the 3D map (${zoneName}) to inspect water, shade, flood safety, and walking access.`
-                : `Haz clic en el mapa 3D (${zoneName}) para inspeccionar agua, sombra, seguridad ante lluvias y servicios a pie.`}
+                ? `Municipal summary active (${zoneName}). Select any neighborhood or building on the map to replace municipal averages with local AGEB diagnostics.`
+                : `Vista agregada municipal (${zoneName}). Selecciona una colonia o predio en el mapa para reemplazar el promedio con datos locales de AGEB.`}
           </p>
         </div>
 
@@ -251,8 +251,8 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
                 ? `Live temperature: ${Math.round(tempC)}°C. Around ${surgePct.toFixed(1)}% of structures sit below +6 m surge level.`
                 : `Temperatura actual: ${Math.round(tempC)}°C. Alrededor de ${surgePct.toFixed(1)}% de edificaciones están bajo cota +6 m costera o de arroyo.`
               : isEn
-                ? `Around ${surgePct.toFixed(1)}% of structures sit below +6 m elevation; keeping arroyos green reduces flood risk.`
-                : `Aproximadamente ${surgePct.toFixed(1)}% de edificaciones están bajo cota +6 m; arroyos libres y arbolados reducen inundaciones.`}
+                ? `Around ${surgePct.toFixed(1)}% of structures sit below DEM +6 m screening elevation (static check; verify local arroyo study).`
+                : `Aproximadamente ${surgePct.toFixed(1)}% de edificaciones están bajo cota +6 m en tamizaje DEM estático; verificar atlas local de arroyos y drenaje pluvial.`}
           </p>
         </section>
 
@@ -307,6 +307,11 @@ export const CitizenScorecardPanel: React.FC<Props> = ({
               : isEn
                 ? `With BCS high solar irradiance (2,150 kWh/m²/yr), a 3 kWp home array produces ~${fmtNumber(typicalHomeSolarKwhYr, language)} kWh/yr (*illustrative).`
                 : `Con la alta radiación de BCS (2,150 kWh/m²/año), un sistema de 3 kWp genera ~${fmtNumber(typicalHomeSolarKwhYr, language)} kWh/año (*referencial).`}
+          </p>
+          <p className="text-[9.5px] text-[var(--hig-ink-3)]">
+            {isEn
+              ? "Assumes unobstructed horizontal roof irradiance without micro-shading or CFE interconnection review."
+              : "Supone área útil de techo libre de sombras locales; no sustituye factibilidad ni dictamen CFE."}
           </p>
         </section>
 

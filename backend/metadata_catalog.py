@@ -5,6 +5,14 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from backend.evidence_contract import (
+    CONAGUA_0309_PRECISE_DMA_HM3,
+    COVERAGE_BY_SCOPE,
+    EIC_2025_LA_PAZ_SURVEY_RECORD,
+    classify_signed_value,
+    legacy_nature_to_classification,
+)
+
 METADATA_GENERATED_UTC = "2026-12-03T12:00:00Z"
 
 LABEL_CLASSIFICATION_RULE: dict[str, str] = {
@@ -24,7 +32,12 @@ CANONICAL_KPI_RECONCILIATION: dict[str, Any] = {
         "aquifers_bcs_official_count": 39,
         "aquifers_bcs_no_availability_count": 22,
         "aquifers_strict_deficit_count": 21,
+        "aquifers_unrounded_strict_deficit_count": 22,
         "aquifers_zero_availability_code": "0309",
+        "aquifer_0309_precise_dma_hm3": CONAGUA_0309_PRECISE_DMA_HM3,
+        "aquifer_0309_threshold_classification": classify_signed_value(CONAGUA_0309_PRECISE_DMA_HM3, near_zero_tol=0.001),
+        "eic_2025_survey_uncertainty": EIC_2025_LA_PAZ_SURVEY_RECORD,
+        "coverage_by_scope": COVERAGE_BY_SCOPE,
         "aquifers_bcs_39_net_dma_hm3": -89.200,
         "aquifers_bcs_21_deficit_sum_hm3": -105.127,
         "aquifers_40_incl_0228_dma_hm3": -79.493,
@@ -154,8 +167,9 @@ def _rec(
     distribution_url: str,
     dataset_scope: str,
     feature_count: int | None = None,
+    version_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    out = {
         "identifier": identifier,
         "title": title,
         "abstract": abstract,
@@ -167,12 +181,16 @@ def _rec(
         "crs": crs,
         "spatial_accuracy_note": spatial_accuracy_note,
         "data_nature": data_nature,
+        "evidence_classification": legacy_nature_to_classification(data_nature, identifier=identifier, license_spdx=license_spdx),
         "license_spdx": license_spdx,
         "attribution_text": attribution_text,
         "distribution_url": distribution_url,
         "dataset_scope": dataset_scope,
         "feature_count": feature_count,
     }
+    if version_metadata:
+        out["version_metadata"] = version_metadata
+    return out
 
 
 PANEL_V2_ISO19115_BY_ID: dict[str, dict[str, str]] = {
@@ -564,20 +582,28 @@ TWIN_LOCAL_DATASET_RECORDS: list[dict[str, Any]] = [
     ),
     _rec(
         identifier="poer_ugas",
-        title="Unidades de Gestión Ambiental POER (1,990 polígonos)",
-        abstract="Zonificación del Programa de Ordenamiento Ecológico Regional (POER) con políticas ambientales vigentes.",
-        source_agency="Gobierno de BCS / SEMARNAT",
-        source_url="https://www.gob.mx/semarnat",
-        reference_date="2024-01-01",
-        update_cadence="Por actualización oficial POER",
+        title="Unidades de Gestión Ambiental POERBCS (1,990 polígonos)",
+        abstract="Zonificación del Programa de Ordenamiento Ecológico Regional (POERBCS) publicado en BOGE 21-ene-2026 con datos cartográficos base 2024.",
+        source_agency="Gobierno de BCS / SEPUIMM / SEMARNAT",
+        source_url="https://sepuimm.bcs.gob.mx/ordenamientoecologicobcs/",
+        reference_date="2026-01-21",
+        update_cadence="Por actualización oficial POERBCS (BOGE)",
         crs="EPSG:4326",
-        spatial_accuracy_note="Polígonos normativos POER simplificados para despliegue WebGL.",
+        spatial_accuracy_note="Geometría POERBCS simplificada para despliegue WebGL; overlay analítico usa geometría canónica servidor.",
         data_nature="OFFICIAL_STATUTORY",
         license_spdx="MX-Libre-Uso-Datos-Abiertos",
-        attribution_text="Gobierno del Estado de Baja California Sur / SEMARNAT (POER).",
+        attribution_text="SEPUIMM Gobierno de Baja California Sur / SEMARNAT (POERBCS 21-ene-2026).",
         distribution_url="/api/twin/layer/poer_ugas",
         dataset_scope="digital_twin_layer",
         feature_count=1990,
+        version_metadata={
+            "observation_base_date": "2024-01-01",
+            "publication_date": "2026-01-21",
+            "effective_date": "2026-01-22",
+            "ingestion_date": "2026-11-23",
+            "supersession_status": "VIGENTE_FINAL",
+            "geometry_revision": "POERBCS_BOGE_2026_01",
+        },
     ),
     _rec(
         identifier="anps",

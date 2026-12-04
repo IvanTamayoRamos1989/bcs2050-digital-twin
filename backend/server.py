@@ -34,6 +34,19 @@ from backend.config import (
     require_auth_for_exports,
 )
 from backend.ai_strategist import answer_strategist_chat_grounded, stream_strategist_chat_grounded
+from backend.domain_calculators import (
+    calculate_water_demand_synthetic,
+    compare_municipal_investments,
+    compute_clinic_access_comparison,
+)
+from backend.evidence_contract import (
+    CASE_STORE,
+    TASK_TELEMETRY,
+    build_validation_report,
+    get_geographic_coverage,
+    get_release_manifest,
+)
+from backend.gis_qa_service import export_analytical_selection
 from backend.live_feeds import get_live_telemetry_summary
 from backend.realtime_traffic import REALTIME_TRAFFIC_HUB
 from backend.metadata_catalog import (
@@ -48,7 +61,7 @@ from backend.normative_matrix import (
 )
 from backend.ogc_api import router as ogc_router
 from backend.params_bcs2050 import CANONICAL_STATE_AQUIFER_TOTALS, get_params_catalog
-from backend.planning_catalog import get_applicable_instruments
+from backend.planning_catalog import get_applicable_instruments, retrieve_instruments_by_jurisdiction_and_date
 from backend.h3_engine import export_h3_grid, get_h3_cell_detail, get_h3_grid, warmup_h3_hierarchy_async
 from backend.participation import (
     create_citizen_pin,
@@ -57,7 +70,7 @@ from backend.participation import (
     moderate_citizen_pin,
 )
 from backend.scenario_lab import build_scenario_brief_export, optimize_feasible_scenarios
-from backend.security import SecurityAndRateLimitMiddleware
+from backend.security import SecurityAndRateLimitMiddleware, resolve_access_scope
 from backend.sensorthings import get_pilot_schemas_catalog, router as sensorthings_router
 from backend.simulation_bridge import (
     compare_twin_scenarios,
@@ -175,6 +188,50 @@ class ChatRequest(BaseModel):
     scope_id: str = "03"
     scenario_name: str = "COMPACT_SUSTAINABLE_2050"
     language: str = Field(default="es", pattern="^(es|en)$")
+    active_analysis_id: str | None = None
+    selected_feature_context: dict[str, Any] | None = None
+
+
+class WaterDemandToolRequest(BaseModel):
+    dwellings: float | None = Field(default=None, gt=0)
+    persons_per_dwelling: float | None = Field(default=3.1, gt=0)
+    liters_per_person_day: float | None = Field(default=240.0, gt=0)
+    loss_pct_on_supply: float | None = Field(default=30.0, ge=0.0, lt=95.0)
+    days_per_year: int = Field(default=365, ge=1, le=366)
+    is_synthetic_assumption: bool = True
+
+
+class InvestmentsCompareRequest(BaseModel):
+    alternatives: list[dict[str, Any]]
+    discount_rate: float = Field(default=0.10, ge=0.0, le=0.35)
+    horizon_years: int = Field(default=25, ge=1, le=60)
+
+
+class DecisionCaseRequest(BaseModel):
+    case_id: str | None = None
+    title: str = Field(min_length=2, max_length=160)
+    question: str = Field(min_length=2, max_length=2000)
+    scope_id: str = "03"
+    geography_ids: list[str] | None = None
+    scenario_id: str = "BAU_TENDENCIAL"
+    analysis_id: str | None = None
+    project_assumptions: dict[str, Any] | None = None
+    verified_facts: list[dict[str, Any]] | None = None
+    alternatives: list[dict[str, Any]] | None = None
+    unresolved_items: list[dict[str, Any]] | None = None
+    responsible_actors: list[str] | None = None
+    next_actions: list[str] | None = None
+    conclusion: str = ""
+    review_state: str = Field(default="draft", pattern="^(draft|reviewed|issued)$")
+
+
+class CloseCaseItemRequest(BaseModel):
+    item_index: int = Field(ge=0)
+    evidence_ref: str = Field(min_length=2, max_length=400)
+
+
+class RestoreCasesRequest(BaseModel):
+    snapshot: dict[str, Any]
 
 
 class CitizenPinCreateRequest(BaseModel):
@@ -422,7 +479,7 @@ def twin_pre_dictamen_html(req: PreDictamenRequest) -> Response:
 
 
 @app.post("/api/twin/simulate")
-def twin_simulate(req: SimulateRequest) -> dict[str, Any]:
+def twin_simulate(req: SimulateRequest, request: Request) -> dict[str, Any]:
     try:
         return run_twin_simulation(
             scope_id=req.scope_id,
@@ -432,6 +489,7 @@ def twin_simulate(req: SimulateRequest) -> dict[str, Any]:
             language=req.language,
             enforce_data_limits=req.enforce_data_limits,
             playbook_id=req.playbook_id,
+            access_scope=resolve_access_scope(request),
         )
     except KeyError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -519,22 +577,28 @@ def twin_recommendations(
 
 
 @app.post("/api/twin/chat")
-def twin_chat(req: ChatRequest) -> dict[str, Any]:
+def twin_chat(req: ChatRequest, request: Request) -> dict[str, Any]:
     return answer_strategist_chat_grounded(
         query=req.query,
         scope_id=req.scope_id,
         scenario_name=req.scenario_name,
         language=req.language,
+        active_analysis_id=req.active_analysis_id,
+        selected_feature_context=req.selected_feature_context,
+        access_scope=resolve_access_scope(request),
     )
 
 
 @app.post("/api/twin/chat/stream")
-def twin_chat_stream(req: ChatRequest) -> StreamingResponse:
+def twin_chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
     gen = stream_strategist_chat_grounded(
         query=req.query,
         scope_id=req.scope_id,
         scenario_name=req.scenario_name,
         language=req.language,
+        active_analysis_id=req.active_analysis_id,
+        selected_feature_context=req.selected_feature_context,
+        access_scope=resolve_access_scope(request),
     )
     return StreamingResponse(
         gen,
@@ -769,6 +833,179 @@ def twin_export_unreal_manifest(
         content=manifest,
         headers={"Content-Disposition": f'attachment; filename="{slug}_cesium_unreal.json"'},
     )
+
+
+@app.get("/api/twin/validation/report")
+def twin_validation_report(language: str = Query(default="es", pattern="^(es|en)$")) -> dict[str, Any]:
+    return build_validation_report(language=language)
+
+
+@app.get("/api/twin/coverage/{scope_id}")
+def twin_coverage(scope_id: str) -> dict[str, Any]:
+    return get_geographic_coverage(scope_id=scope_id)
+
+
+@app.get("/api/twin/release-manifest")
+def twin_release_manifest() -> dict[str, Any]:
+    return get_release_manifest()
+
+
+@app.get("/api/twin/telemetry/tasks")
+def twin_task_telemetry() -> dict[str, Any]:
+    return TASK_TELEMETRY.summary()
+
+
+@app.get("/api/twin/instruments/filter")
+def twin_instruments_filter(
+    municipality_code: str = Query(default="03"),
+    query: str = Query(default=""),
+    as_of_date: str | None = Query(default=None),
+    language: str = Query(default="es", pattern="^(es|en)$"),
+) -> dict[str, Any]:
+    return retrieve_instruments_by_jurisdiction_and_date(
+        municipality_code=municipality_code,
+        query=query,
+        as_of_date=as_of_date,
+        language=language,
+    )
+
+
+@app.post("/api/twin/tools/water-demand")
+def twin_tool_water_demand(req: WaterDemandToolRequest) -> dict[str, Any]:
+    return calculate_water_demand_synthetic(
+        dwellings=req.dwellings,
+        persons_per_dwelling=req.persons_per_dwelling,
+        liters_per_person_day=req.liters_per_person_day,
+        loss_pct_on_supply=req.loss_pct_on_supply,
+        days_per_year=req.days_per_year,
+        is_synthetic_assumption=req.is_synthetic_assumption,
+    )
+
+
+@app.get("/api/twin/tools/clinic-access")
+def twin_tool_clinic_access(
+    municipalities: str = Query(default="03003,03008"),
+    mode: str = Query(default="walk_transit_hybrid"),
+) -> dict[str, Any]:
+    codes = [c.strip() for c in municipalities.split(",") if c.strip()]
+    return compute_clinic_access_comparison(municipality_codes=codes, mode=mode)
+
+
+@app.post("/api/twin/tools/investments")
+def twin_tool_investments(req: InvestmentsCompareRequest) -> dict[str, Any]:
+    return compare_municipal_investments(
+        alternatives=req.alternatives,
+        discount_rate=req.discount_rate,
+        horizon_years=req.horizon_years,
+    )
+
+
+@app.get("/api/twin/export/selection")
+def twin_export_selection(
+    request: Request,
+    collection: str = Query(default="agebs"),
+    municipalities: str | None = Query(default=None),
+    fmt: str = Query(default="geojson", pattern="^(geojson|csv)$"),
+    limit: int = Query(default=1200, ge=1, le=5000),
+) -> Response:
+    _ = resolve_access_scope(request)
+    codes = [c.strip() for c in (municipalities or "").split(",") if c.strip()] or None
+    content, media_type, filename = export_analytical_selection(
+        collection=collection,
+        municipality_codes=codes,
+        fmt=fmt,
+        limit=limit,
+    )
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/twin/cases")
+def twin_cases_list(request: Request) -> dict[str, Any]:
+    scope = resolve_access_scope(request)
+    return {"access_scope": scope, "cases": CASE_STORE.list_cases(access_scope=scope)}
+
+
+@app.post("/api/twin/cases")
+def twin_cases_upsert(req: DecisionCaseRequest, request: Request) -> dict[str, Any]:
+    scope = resolve_access_scope(request)
+    try:
+        return CASE_STORE.create_or_update(
+            case_id=req.case_id,
+            title=req.title,
+            question=req.question,
+            scope_id=req.scope_id,
+            geography_ids=req.geography_ids,
+            scenario_id=req.scenario_id,
+            analysis_id=req.analysis_id,
+            project_assumptions=req.project_assumptions,
+            verified_facts=req.verified_facts,
+            alternatives=req.alternatives,
+            unresolved_items=req.unresolved_items,
+            responsible_actors=req.responsible_actors,
+            next_actions=req.next_actions,
+            conclusion=req.conclusion,
+            review_state=req.review_state,
+            access_scope=scope,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.get("/api/twin/cases/backup")
+def twin_cases_backup(request: Request) -> dict[str, Any]:
+    scope = resolve_access_scope(request)
+    if scope != "admin" and get_planner_api_tokens():
+        raise HTTPException(status_code=403, detail="Admin token required for full backup export.")
+    return {"snapshot": CASE_STORE.export_snapshot()}
+
+
+@app.post("/api/twin/cases/restore")
+def twin_cases_restore(req: RestoreCasesRequest, request: Request) -> dict[str, Any]:
+    scope = resolve_access_scope(request)
+    if scope != "admin" and get_planner_api_tokens():
+        raise HTTPException(status_code=403, detail="Admin token required for restore.")
+    restored = CASE_STORE.restore_snapshot(req.snapshot)
+    return {"restored_count": restored}
+
+
+@app.get("/api/twin/cases/{case_id}")
+def twin_case_detail(case_id: str, request: Request) -> dict[str, Any]:
+    rec = CASE_STORE.get(case_id, access_scope=resolve_access_scope(request))
+    if not rec:
+        raise HTTPException(status_code=404, detail="Case not found or outside access scope.")
+    return rec
+
+
+@app.post("/api/twin/cases/{case_id}/close-item")
+def twin_case_close_item(case_id: str, req: CloseCaseItemRequest, request: Request) -> dict[str, Any]:
+    try:
+        return CASE_STORE.close_unresolved_item(
+            case_id=case_id,
+            item_index=req.item_index,
+            evidence_ref=req.evidence_ref,
+            access_scope=resolve_access_scope(request),
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (KeyError, IndexError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/twin/cases/{case_id}/reset-assumptions")
+def twin_case_reset_assumptions(case_id: str, request: Request) -> dict[str, Any]:
+    try:
+        return CASE_STORE.reset_assumptions(
+            case_id=case_id,
+            access_scope=resolve_access_scope(request),
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 # Serve compiled React/Cesium frontend when `frontend/dist` exists

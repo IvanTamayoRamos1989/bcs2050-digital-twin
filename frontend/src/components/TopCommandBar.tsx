@@ -82,6 +82,9 @@ interface Props {
   onOpenExportModal?: () => void;
   onCopyShareUrl?: () => void;
   onOpenShortcuts?: () => void;
+  onOpenCasesModal?: () => void;
+  onSubmitSearchQuery?: (q: string) => void;
+  scenarioName?: string;
 }
 
 export const TopCommandBar: React.FC<Props> = ({
@@ -130,6 +133,9 @@ export const TopCommandBar: React.FC<Props> = ({
   onOpenExportModal,
   onCopyShareUrl,
   onOpenShortcuts,
+  onOpenCasesModal,
+  onSubmitSearchQuery,
+  scenarioName: _scenarioName,
 }) => {
   void _phase;
   void _onPhaseChange;
@@ -238,7 +244,19 @@ export const TopCommandBar: React.FC<Props> = ({
           onScopeChange={onScopeChange}
           onCityJump={onCityJump}
           onStartTour={(tourId) => onStartTour?.(tourId)}
+          onSubmitSearchQuery={onSubmitSearchQuery}
         />
+        {onOpenCasesModal && (
+          <button
+            type="button"
+            onClick={onOpenCasesModal}
+            aria-label={isEn ? "Saved Decision Cases" : "Casos de Decisión Guardados"}
+            title={isEn ? "Save or reopen Decision Cases" : "Guardar o reabrir Casos de Decisión"}
+            className="hidden sm:inline-flex items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] hover:bg-[var(--hig-pill-hover)] px-2.5 py-1 text-[10.5px] font-semibold text-[var(--hig-ink)] cursor-pointer shrink-0"
+          >
+            <span>{isEn ? "Cases" : "Casos"}</span>
+          </button>
+        )}
       </div>
 
       {/* Island 2 (Center): 3D Engine & Basemap Segmented Controls */}

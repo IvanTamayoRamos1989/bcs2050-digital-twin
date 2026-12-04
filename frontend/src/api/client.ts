@@ -7,6 +7,8 @@ import type {
   CitizenPin,
   ClientConfigResponse,
   CorridorPreset,
+  CoverageResponse,
+  DecisionCaseRecord,
   GoalGapResponse,
   GovernanceSummaryResponse,
   H3CellRecord,
@@ -27,6 +29,7 @@ import type {
   SensorThingsCollectionResponse,
   SimulationResponse,
   Tiles3DInfoResponse,
+  ValidationReportResponse,
   ZoningParcelRecord,
 } from "../types/twin";
 
@@ -200,10 +203,24 @@ export const TwinAPI = {
     apiFetch<RecommendationsResponse>(`/api/twin/recommendations/${encodeURIComponent(scopeId)}?language=${language}`, {
       signal,
     }),
-  chat: (payload: { query: string; scope_id: string; scenario_name: string; language?: "es" | "en" }) =>
+  chat: (payload: {
+    query: string;
+    scope_id: string;
+    scenario_name: string;
+    language?: "es" | "en";
+    active_analysis_id?: string | null;
+    selected_feature_context?: Record<string, unknown> | null;
+  }) =>
     apiFetch<ChatResponse>("/api/twin/chat", { method: "POST", body: JSON.stringify(payload) }),
   streamChat: async (
-    payload: { query: string; scope_id: string; scenario_name: string; language?: "es" | "en" },
+    payload: {
+      query: string;
+      scope_id: string;
+      scenario_name: string;
+      language?: "es" | "en";
+      active_analysis_id?: string | null;
+      selected_feature_context?: Record<string, unknown> | null;
+    },
     callbacks: {
       onStatus?: (step: string, label: string, etaSeconds?: number) => void;
       onLayerAction?: (mapAction: ChatResponse["map_action"]) => void;
@@ -439,5 +456,64 @@ export const TwinAPI = {
       qs.set("maxy", String(bbox[3]));
     }
     return `${BASE}/api/twin/h3/export?${qs.toString()}`;
+  },
+  getValidationReport: (language: "es" | "en" = "es") =>
+    apiFetch<ValidationReportResponse>(`/api/twin/validation/report?language=${language}`),
+  getCoverage: (scopeId: string) =>
+    apiFetch<CoverageResponse>(`/api/twin/coverage/${encodeURIComponent(scopeId)}`),
+  buildSelectionExportUrl: (opts: {
+    collection?: "agebs" | "services";
+    municipalities?: string[];
+    fmt?: "geojson" | "csv";
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams({
+      collection: opts.collection || "agebs",
+      fmt: opts.fmt || "geojson",
+      limit: String(opts.limit ?? 1200),
+    });
+    if (opts.municipalities && opts.municipalities.length > 0) {
+      qs.set("municipalities", opts.municipalities.join(","));
+    }
+    return `${BASE}/api/twin/export/selection?${qs.toString()}`;
+  },
+  listCases: () => {
+    const token = TwinAPI.getStoredPlannerToken();
+    const headers: Record<string, string> = {};
+    if (token) headers["X-BCS-Planner-Token"] = token;
+    return apiFetch<{ access_scope: string; cases: DecisionCaseRecord[] }>("/api/twin/cases", { headers });
+  },
+  saveCase: (payload: {
+    case_id?: string | null;
+    title: string;
+    question: string;
+    scope_id: string;
+    geography_ids?: string[];
+    scenario_id: string;
+    analysis_id?: string | null;
+    project_assumptions?: Record<string, unknown>;
+    verified_facts?: Record<string, unknown>[];
+    alternatives?: Record<string, unknown>[];
+    unresolved_items?: Record<string, unknown>[];
+    conclusion?: string;
+    review_state?: "draft" | "reviewed" | "issued";
+  }) => {
+    const token = TwinAPI.getStoredPlannerToken();
+    const headers: Record<string, string> = {};
+    if (token) headers["X-BCS-Planner-Token"] = token;
+    return apiFetch<DecisionCaseRecord>("/api/twin/cases", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+    });
+  },
+  resetCaseAssumptions: (caseId: string) => {
+    const token = TwinAPI.getStoredPlannerToken();
+    const headers: Record<string, string> = {};
+    if (token) headers["X-BCS-Planner-Token"] = token;
+    return apiFetch<DecisionCaseRecord>(
+      `/api/twin/cases/${encodeURIComponent(caseId)}/reset-assumptions`,
+      { method: "POST", headers },
+    );
   },
 };

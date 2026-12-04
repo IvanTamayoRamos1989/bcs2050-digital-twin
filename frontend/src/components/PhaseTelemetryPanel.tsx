@@ -149,7 +149,14 @@ interface Props {
   onStartPickIsochroneOrigin?: () => void;
   onClearPhysicsOverlay?: () => void;
   onFlyTo: (cam: CameraPreset) => void;
+  onOpenValidationReport?: () => void;
 }
+
+const VALIDATION_BADGE_LABELS: Record<string, { es: string; en: string }> = {
+  FAVORABLE_ANALITICO: { es: "Favorable (Analítico)", en: "Favorable (Analytical)" },
+  CONDICIONADO: { es: "Condicionado", en: "Constrained" },
+  CRITICO: { es: "Crítico", en: "Critical" },
+};
 
 const PHASE_TABS: { id: AretianPhase; labelEs: string; labelEn: string }[] = [
   { id: "diagnostics", labelEs: "Diagnóstico", labelEn: "Diagnostics" },
@@ -252,6 +259,7 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
   onStartPickIsochroneOrigin,
   onClearPhysicsOverlay,
   onFlyTo,
+  onOpenValidationReport,
 }) => {
   const isEn = language === "en";
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
@@ -1376,9 +1384,16 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                       <p className="font-mono-num text-[9.5px] text-center text-[var(--hig-ink-2)]">
                         {isEn ? "Aquifer" : "Acuífero"} {bauDelta.year ?? targetYear}: {bauDelta.scenario_aquifer_hm3_yr >= 0 ? "+" : ""}{bauDelta.scenario_aquifer_hm3_yr} − BAU ({bauDelta.bau_aquifer_hm3_yr >= 0 ? "+" : ""}{bauDelta.bau_aquifer_hm3_yr}) ={" "}
                         <strong className="text-[var(--hig-cyan)]">
-                          {bauDelta.aquifer_delta_hm3 >= 0 ? "+" : ""}{bauDelta.aquifer_delta_hm3} hm³/yr
+                          {bauDelta.aquifer_delta_hm3 >= 0 ? "+" : ""}{bauDelta.aquifer_delta_hm3} {isEn ? "hm³/yr" : "hm³/año"}
                         </strong>{" "}
                         [{isEn ? "MODELED" : "MODELADO"}]
+                      </p>
+                    )}
+                    {simulation?.water_ledger && (
+                      <p className="font-mono-num text-[9.5px] text-center text-[var(--hig-ink-3)]">
+                        {isEn ? "Reconciled Balance:" : "Balance Conciliado:"}{" "}
+                        {String((simulation.water_ledger as Record<string, unknown>).reconciled_balance_hm3_yr ?? "-")} {isEn ? "hm³/yr" : "hm³/año"} ·{" "}
+                        {String((simulation.water_ledger as Record<string, unknown>).binding_supply_condition ?? "")}
                       </p>
                     )}
                   </div>
@@ -2020,14 +2035,14 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   )}
                 </div>
 
-                {/* Trajectory ComposedChart with P10–P90 VVUQ Confidence Band */}
+                {/* Trajectory ComposedChart with 3-member P10–P90 Parametric Sensitivity Band */}
                 <div className="hig-content-group rounded-2xl p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[11px] font-semibold text-[var(--hig-ink-2)]">
-                      {isEn ? "2025–2050 Trajectory (P10–P90)" : "Trayectoria 2025–2050 (P10–P90)"}
+                      {isEn ? "2025–2050 Trajectory (Sensitivity P10–P90)" : "Trayectoria 2025–2050 (Sensibilidad P10–P90)"}
                     </p>
-                    <span className="rounded-full bg-[#30D158]/15 px-2 py-0.5 font-mono-num text-[9px] font-semibold text-[var(--hig-green)]">
-                      ISO 23247-8
+                    <span className="rounded-full bg-[#FF9F0A]/15 px-2 py-0.5 font-mono-num text-[9px] font-semibold text-[var(--hig-amber)]">
+                      ISO/AWI 23247-8 (en desarrollo)
                     </span>
                   </div>
                   <div className="h-40 w-full">
@@ -2074,16 +2089,16 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                   </div>
 
                   {simulation.vvuq && (
-                    <div className="rounded-xl bg-[var(--hig-pill-bg)] p-2.5 space-y-1 text-[10px]">
-                      <div className="flex items-center justify-between text-[var(--hig-cyan)] font-semibold">
-                        <span>{isEn ? "Validation & VVUQ" : "Validación & VVUQ"}</span>
+                    <div className="rounded-xl bg-[var(--hig-pill-bg)] p-2.5 space-y-1.5 text-[10px]">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[var(--hig-cyan)] font-semibold">
+                        <span>{isEn ? "Calibration & Sensitivity Ranges" : "Calibración y rangos de sensibilidad"}</span>
                         <span className="font-mono-num text-[9.5px] text-[var(--hig-green)]">
                           {isEn ? "Pop 2010–20 MAPE:" : "MAPE Pob 2010–20:"}{" "}
                           {String(simulation.vvuq.validation_error_rmse_or_mape.demographic_2010_2020_mape_pct ?? "8.39")}%
                         </span>
                       </div>
                       <p className="font-mono-num text-[10px] text-[var(--hig-ink-2)]">
-                        SDI 2050 P10/P50/P90:{" "}
+                        SDI 2050 P10/P50/P90 (3-member sensitivity):{" "}
                         <span className="text-[var(--hig-green)] font-semibold">
                           {simulation.trajectory[simulation.trajectory.length - 1]?.sdi_p10 ?? "-"} /{" "}
                           {simulation.sdi_score_2050} /{" "}
@@ -2098,9 +2113,25 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                               : `RMSE balance acuífero (CONAGUA 2020–2023): ${String(simulation.vvuq.validation_error_rmse_or_mape.aquifer_2020_2023_rmse_hm3 ?? "2.228")} hm³/año`),
                         )}
                       </p>
-                      <p className="text-[9.5px] text-[var(--hig-amber)] leading-snug">
-                        {simulation.vvuq.legal_disclaimer}
+                      <p className="text-[9.5px] text-[var(--hig-ink-3)] leading-snug">
+                        {isEn
+                          ? "P10–P90 represents a 3-member parametric sensitivity band; distinct from the 90% INEGI EIC 2025 design-based CI."
+                          : "P10–P90 refleja un rango de sensibilidad paramétrica (3 miembros), distinto al IC 90% muestral de INEGI EIC 2025."}
                       </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <p className="text-[9.5px] text-[var(--hig-amber)] leading-snug flex-1">
+                          {simulation.vvuq.legal_disclaimer}
+                        </p>
+                        {onOpenValidationReport && (
+                          <button
+                            type="button"
+                            onClick={onOpenValidationReport}
+                            className="shrink-0 rounded-full bg-[var(--hig-accent)]/15 px-2.5 py-0.5 text-[9.5px] font-semibold text-[var(--hig-accent)] hover:bg-[var(--hig-accent)]/25 cursor-pointer"
+                          >
+                            {isEn ? "Validation Report →" : "Informe validación →"}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2384,7 +2415,7 @@ export const PhaseTelemetryPanel: React.FC<Props> = ({
                             : "text-[var(--hig-red)]"
                       }`}
                     >
-                      {lens.score_100} ({lens.verdict})
+                      {lens.score_100} ({VALIDATION_BADGE_LABELS[lens.verdict]?.[isEn ? "en" : "es"] || lens.verdict.replace("APROBADO", "FAVORABLE_ANALITICO")})
                     </span>
                   </div>
                 ))}

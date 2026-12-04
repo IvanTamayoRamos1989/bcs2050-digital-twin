@@ -36,13 +36,15 @@ HISTORICAL_VALIDATION_METRICS: dict[str, Any] = {
 }
 
 LEGAL_DISCLAIMER_TEXT = (
-    "AVISO LEGAL VVUQ (ISO 23247-8): Simulación exploratoria de planeación territorial con bandas de incertidumbre P10–P90. "
+    "AVISO DE VALIDACIÓN Y SENSIBILIDAD (Ref. documental ISO/AWI 23247-8 en desarrollo, etapa 20.00): "
+    "Simulación exploratoria de planeación territorial con bandas de sensibilidad paramétrica P10–P90 (no equivalen a cobertura probabilística del 80% ni a IC muestral INEGI). "
     "No sustituye determinaciones oficiales del Atlas Nacional de Riesgos (CENAPRED / Protección Civil), decretos de Disponibilidad "
     "Media Anual (CONAGUA DOF), ni dictámenes de interconexión (CFE / CENACE) o manifestaciones de impacto ambiental (SEMARNAT)."
 )
 
 LEGAL_DISCLAIMER_TEXT_EN = (
-    "VVUQ LEGAL NOTICE (ISO 23247-8): Exploratory territorial planning simulation with P10–P90 uncertainty bands. "
+    "VALIDATION & SENSITIVITY NOTICE (Methodological inspiration ISO/AWI 23247-8 under development, Stage 20.00): "
+    "Exploratory territorial planning simulation with parametric scenario sensitivity range P10–P90 (distinct from empirical 80% statistical coverage and INEGI survey 90% CI). "
     "Does not replace official determinations from the National Risk Atlas (CENAPRED / Civil Protection), CONAGUA DOF "
     "Mean Annual Water Availability decrees, CFE / CENACE grid interconnection rulings, or SEMARNAT environmental permits."
 )
@@ -65,7 +67,11 @@ def build_vvuq_block(
     """Build canonical ISO 23247-8 / Destination Earth VVUQ metadata block."""
     default_disclaimer = LEGAL_DISCLAIMER_TEXT_EN if language == "en" else LEGAL_DISCLAIMER_TEXT
     return {
-        "standard": "ISO 23247-8 / Destination Earth VVUQ",
+        "standard": "Validación Territorial BCS2050 (ref. metodológica ISO/AWI 23247-8 en desarrollo)",
+        "iso_reference_status": "ISO/AWI 23247-8 Stage 20.00 (Under development · manufacturing scope; non-certification reference)",
+        "sensitivity_range_definition": (
+            "P10–P90 parametric scenario sensitivity bounds (3-member perturbed ensemble: pessimistic / base / favorable); distinct from INEGI 90% survey CI."
+        ),
         "engine_family": engine_family,
         "calibration_dataset": calibration_dataset,
         "validation_error_rmse_or_mape": validation_error_rmse_or_mape,
@@ -73,6 +79,7 @@ def build_vvuq_block(
         "assumptions": assumptions,
         "legal_disclaimer": legal_disclaimer or default_disclaimer,
         "backtest_report": "docs/VVUQ_BACKTEST_REPORT_2010_2023.md",
+        "validation_report_url": "/api/twin/validation/report",
     }
 
 

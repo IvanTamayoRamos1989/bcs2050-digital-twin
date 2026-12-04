@@ -59,17 +59,24 @@ def _compute_feed_freshness(
     feed_meta: dict[str, Any],
     now_epoch: float,
     has_payload: bool,
+    is_forecast: bool = False,
+    expected_cadence_s: int = 300,
+    source_observation_time: str | None = None,
+    valid_forecast_time: str | None = None,
 ) -> dict[str, Any]:
+    # TR16: Never reset observation age when serving from cache; distinguish retrieval vs observation/forecast time
+    obs_ts = source_observation_time or feed_meta.get("source_observation_time") or feed_meta.get("fetched_at") or feed_meta.get("updated_at")
     fetched_at = feed_meta.get("fetched_at") or feed_meta.get("updated_at")
     upstream_ok = bool(feed_meta.get("upstream_ok"))
-    epoch = _parse_iso_epoch(fetched_at)
-    age_s = max(0, int(now_epoch - epoch)) if epoch is not None else None
+    obs_epoch = _parse_iso_epoch(obs_ts)
+    age_s = max(0, int(now_epoch - obs_epoch)) if obs_epoch is not None else None
+    stale_threshold_s = max(expected_cadence_s * 6, 1800)
 
-    if upstream_ok and age_s is not None and age_s < 360:
+    if upstream_ok and age_s is not None and age_s < expected_cadence_s + 60:
         status = "LIVE"
-    elif has_payload and age_s is not None and age_s <= 1800:
+    elif has_payload and age_s is not None and age_s <= stale_threshold_s:
         status = "CACHED"
-    elif has_payload and age_s is not None and age_s > 1800:
+    elif has_payload and age_s is not None and age_s > stale_threshold_s:
         status = "STALE"
     else:
         status = "OFFLINE"
@@ -79,16 +86,16 @@ def _compute_feed_freshness(
         freshness_en = "OFFLINE"
     elif age_s < 60:
         if status == "LIVE":
-            freshness_es = "EN VIVO · <1m"
-            freshness_en = "LIVE · <1m"
+            freshness_es = "EN VIVO · PRONÓSTICO NWP <1m" if is_forecast else "EN VIVO · <1m"
+            freshness_en = "LIVE NWP FORECAST · <1m" if is_forecast else "LIVE · <1m"
         else:
             freshness_es = "CACHÉ <1m"
             freshness_en = "CACHED <1m ago"
     else:
         mins = max(1, round(age_s / 60))
         if status == "LIVE":
-            freshness_es = f"EN VIVO · {mins}m"
-            freshness_en = f"LIVE · {mins}m"
+            freshness_es = f"{'EN VIVO · PRONÓSTICO NWP' if is_forecast else 'EN VIVO'} · {mins}m"
+            freshness_en = f"{'LIVE NWP FORECAST' if is_forecast else 'LIVE'} · {mins}m"
         elif status == "CACHED":
             freshness_es = f"CACHÉ hace {mins}m"
             freshness_en = f"CACHED {mins}m ago"
@@ -98,8 +105,15 @@ def _compute_feed_freshness(
 
     return {
         "status": status,
+        "stale_state": status,
         "upstream_ok": upstream_ok,
         "fetched_at": fetched_at,
+        "source_observation_time": obs_ts,
+        "valid_forecast_time": valid_forecast_time if is_forecast else None,
+        "retrieved_at_utc": _iso_utc_now(),
+        "expected_cadence_s": expected_cadence_s,
+        "is_forecast": is_forecast,
+        "timezone": "UTC",
         "age_seconds": age_s,
         "freshness_es": freshness_es,
         "freshness_en": freshness_en,
@@ -319,17 +333,22 @@ def get_live_telemetry_summary() -> dict[str, Any]:
     marine_has_data = bool(marine.get("connected")) or len(marine.get("vessels") or []) > 0
     cyc_has_data = isinstance(cyclones.get("active_storms"), list)
 
+    weather_obs_ts = next((v.get("time") for v in weather.values() if isinstance(v, dict) and v.get("time")), None)
     weather_meta = _compute_feed_freshness(
         feed_meta={
             "fetched_at": raw_feeds.get("weather", {}).get("fetched_at") or snap.get("ingested_at"),
             "upstream_ok": raw_feeds.get("weather", {}).get("upstream_ok", False),
             "latency_ms": raw_feeds.get("weather", {}).get("latency_ms"),
-            "source": raw_feeds.get("weather", {}).get("source", "Open-Meteo API"),
+            "source": raw_feeds.get("weather", {}).get("source", "Open-Meteo NWP Forecast"),
             "notice": raw_feeds.get("weather", {}).get("notice", ""),
             "count": sum(1 for v in weather.values() if isinstance(v, dict) and v.get("temp_c") is not None),
         },
         now_epoch=now_epoch,
         has_payload=weather_has_data,
+        is_forecast=True,
+        expected_cadence_s=900,
+        source_observation_time=weather_obs_ts or raw_feeds.get("weather", {}).get("fetched_at") or snap.get("ingested_at"),
+        valid_forecast_time=weather_obs_ts or snap.get("updated_at"),
     )
     air_meta = _compute_feed_freshness(
         feed_meta={

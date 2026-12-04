@@ -602,21 +602,11 @@ export const ChallengeLayerDock: React.FC<Props> = ({
           <div className="hig-content-group rounded-2xl p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <p className="text-[11px] font-semibold text-[var(--hig-ink-2)]">
-                {isEn ? "Active 3D Metric" : "Variable 3D Activa"}
+                {isEn ? "1. Indicator (Layer Data)" : "1. Indicador (Variable 3D)"}
               </p>
-              <button
-                type="button"
-                onClick={onToggleColorblindSafe}
-                aria-pressed={colorblindSafe}
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
-                  colorblindSafe
-                    ? "bg-[#FF9F0A]/20 text-[var(--hig-amber)] ring-1 ring-[#FF9F0A]/40"
-                    : "bg-[var(--hig-pill-bg)] text-[var(--hig-ink-2)]"
-                }`}
-              >
-                <Eye className="h-2.5 w-2.5" aria-hidden="true" />
-                <span>{colorblindSafe ? "Okabe-Ito" : "Standard"}</span>
-              </button>
+              <span className="rounded-full bg-[var(--hig-pill-bg)] px-2 py-0.5 text-[9.5px] font-semibold text-[var(--hig-ink-3)]">
+                {isEn ? "Map" : "Mapa"}
+              </span>
             </div>
 
             <div className="flex flex-wrap gap-1">
@@ -645,18 +635,36 @@ export const ChallengeLayerDock: React.FC<Props> = ({
               {isEn ? metricMeta.descriptionEn : metricMeta.description}
             </p>
 
-            {/* Gradient Scale Legend */}
-            <div className="pt-0.5">
+            {/* 2. Methodology Note + 3. Appearance (Okabe-Ito Palette) */}
+            <div className="pt-0.5 space-y-2">
               <div
                 className="h-1.5 w-full rounded-full ring-1 ring-[var(--hig-divider)]"
                 style={{
                   background: getMetricGradientCss(metricMeta, colorblindSafe),
                 }}
               />
-              <div className="mt-1 flex justify-between font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">
+              <div className="flex justify-between font-mono-num text-[9.5px] text-[var(--hig-ink-3)]">
                 <span>0 {metricMeta.unit}</span>
                 <span>{Math.round(metricMeta.maxValue / 2)} {metricMeta.unit}</span>
                 <span>{metricMeta.maxValue}+ {metricMeta.unit}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--hig-divider)]">
+                <span className="text-[10px] font-medium text-[var(--hig-ink-2)]">
+                  {isEn ? "Appearance · Palette" : "Apariencia · Paleta"}
+                </span>
+                <button
+                  type="button"
+                  onClick={onToggleColorblindSafe}
+                  aria-pressed={colorblindSafe}
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                    colorblindSafe
+                      ? "bg-[#FF9F0A]/20 text-[var(--hig-amber)] ring-1 ring-[#FF9F0A]/40"
+                      : "bg-[var(--hig-pill-bg)] text-[var(--hig-ink-2)]"
+                  }`}
+                >
+                  <Eye className="h-2.5 w-2.5" aria-hidden="true" />
+                  <span>{colorblindSafe ? "Okabe-Ito (Daltonismo)" : isEn ? "Standard" : "Estándar"}</span>
+                </button>
               </div>
             </div>
           </div>

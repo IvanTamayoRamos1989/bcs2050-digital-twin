@@ -15,6 +15,7 @@ from typing import Any
 
 from shapely.geometry import mapping, shape
 
+from backend.domain_calculators import compute_clinic_access_comparison
 from backend.h3_engine import get_h3_grid
 from backend.live_feeds import get_live_telemetry_summary
 from backend.params_bcs2050 import (
@@ -273,11 +274,51 @@ def _feature_center(feat: dict[str, Any]) -> tuple[float, float] | None:
     return None
 
 
+def detect_synthetic_water_query(query: str) -> dict[str, Any] | None:
+    """AI03 / UX07: Parse explicit synthetic water-demand calculation requests separately from map queries."""
+    q = _strip_accents((query or "").lower())
+    wants_map = any(k in q for k in ("muestra", "mapa", "capa", "infill", "ageb", "edad", "show map", "compara"))
+    has_units = ("vivienda" in q or "hogar" in q or "home" in q or "viv" in q) and (
+        "l/hab" in q or "litros" in q or "perdida" in q or "loss" in q or "dotacion" in q or "m3" in q or "hm3" in q
+    )
+    if wants_map or not has_units:
+        return None
+    m_dw = re.search(r"([\d,\.]+)\s*(?:viviendas|hogares|homes|viv)\b", q)
+    m_ppd = re.search(r"([\d\.]+)\s*(?:hab/viv|personas/viv|people/home|hab\s*por\s*viv)", q)
+    m_lpd = re.search(r"([\d\.]+)\s*(?:l/hab/dia|l/hab/d|litros|l/person/day|l/hab)", q)
+    m_loss = re.search(r"([\d\.]+)\s*%\s*(?:de\s*)?(?:perdidas|loss|fugas)?", q)
+    if not m_dw:
+        return None
+    dwellings = float(m_dw.group(1).replace(",", ""))
+    ppd = float(m_ppd.group(1)) if m_ppd else 3.1
+    lpd = float(m_lpd.group(1)) if m_lpd else 240.0
+    loss = float(m_loss.group(1)) if m_loss else 30.0
+    return {
+        "dwellings": dwellings,
+        "persons_per_dwelling": ppd,
+        "liters_per_person_day": lpd,
+        "loss_pct_on_supply": loss,
+    }
+
+
 def _finalize_map_action(action: dict[str, Any] | None) -> dict[str, Any] | None:
     if not action:
         return None
+    allowed_munis = set(str(c) for c in (action.get("requested_municipality_codes") or []) if c)
     hl = action.get("highlight_geojson")
     feats = list((hl or {}).get("features") or []) if isinstance(hl, dict) else []
+    if allowed_munis and feats:
+        # AI04: Enforce requested municipality set before rendering, ranking or totals
+        filtered_feats = []
+        for f in feats:
+            props = f.get("properties") or {}
+            fc = str(props.get("municipality_code") or "")
+            if not fc or fc in allowed_munis:
+                filtered_feats.append(f)
+        if len(filtered_feats) != len(feats):
+            feats = filtered_feats
+            hl = {**hl, "features": feats}
+            action["highlight_geojson"] = hl
     if feats:
         raw_count = int(action.get("matched_count") or len(feats))
         if raw_count != len(feats):
@@ -337,10 +378,13 @@ def _resolve_spatial_map_action_raw(
     q_low = (query or "").strip().lower()
     if not q_low:
         return None
+    if detect_synthetic_water_query(query) is not None:
+        return None
     q_ascii = _strip_accents(q_low)
     detected_lang = detect_query_language(query, fallback=language)
     is_en = detected_lang == "en"
     all_focuses = _detect_all_geo_focuses(q_low, scope_id)
+    allowed_muni_codes: tuple[str, ...] = tuple(dict.fromkeys(f[0] for f in all_focuses))
     if len(all_focuses) >= 2:
         muni_code, muni_label, muni_cam = None, " · ".join(f[1] for f in all_focuses), DEFAULT_STATE_CAM
     else:
@@ -1115,16 +1159,15 @@ def _resolve_spatial_map_action_raw(
             "analysis_context": {"top_solar_agebs": top_items[:8], "combined_top30_mw": round(total_mw, 1)},
         }
 
-    # 7. 15-Minute City & Essential Services (X-31: accent-folded + Spanish worst/clinic/service ranking)
+    # 7. 15-Minute City & Essential Services (X-31 + AI04 immutable muni set + REG10 clinic-specific metrics)
     if any(p in q_low for p in (
         "15-min", "15 min", "walkable", "school", "clinic", "hospital", "service", "servicio",
         "caminable", "escuela", "salud", "equipamiento", "desierto", "cuidado", "clinica"
     )):
         agebs = load_layer_geojson("agebs").get("features") or []
-        if muni_code:
-            scoped = [f for f in agebs if str((f.get("properties") or {}).get("municipality_code") or "") == muni_code]
-            if scoped:
-                agebs = scoped
+        req_codes = allowed_muni_codes or ((muni_code,) if muni_code else ())
+        if req_codes:
+            agebs = [f for f in agebs if str((f.get("properties") or {}).get("municipality_code") or "") in req_codes]
         want_deficit = any(
             w in q_low
             for w in (
@@ -1138,10 +1181,29 @@ def _resolve_spatial_map_action_raw(
             if want_deficit
             else agebs
         ) or agebs
-        ranked = sorted(
-            pool,
-            key=lambda f: float((f.get("properties") or {}).get("city15_score") or 0.0) * (1 if want_deficit else -1),
-        )[:30]
+
+        # If comparing multiple municipalities, take balanced top entries inside each requested municipality
+        if len(req_codes) >= 2:
+            per_limit = max(1, 30 // len(req_codes))
+            ranked = []
+            for mc in req_codes:
+                sub = [f for f in pool if str((f.get("properties") or {}).get("municipality_code") or "") == mc]
+                sub_sorted = sorted(
+                    sub,
+                    key=lambda f: (
+                        -float((f.get("properties") or {}).get("nearest_health_m") or 0.0)
+                        if want_deficit
+                        else float((f.get("properties") or {}).get("city15_score") or 0.0) * -1.0
+                    ),
+                )[:per_limit]
+                ranked.extend(sub_sorted)
+        else:
+            ranked = sorted(
+                pool,
+                key=lambda f: float((f.get("properties") or {}).get("city15_score") or 0.0) * (1 if want_deficit else -1),
+            )[:30]
+
+        clinic_cmp = compute_clinic_access_comparison(req_codes or ("03003", "03008"))
         tagged = []
         top_items = []
         for f in ranked:
@@ -1162,6 +1224,7 @@ def _resolve_spatial_map_action_raw(
             top_items.append(
                 {
                     "ageb": p.get("cvegeo_ageb"),
+                    "municipality_code": p.get("municipality_code"),
                     "municipality": p.get("municipality_name"),
                     "city15_score": round(c15, 1),
                     "nearest_health_m": nh,
@@ -1169,13 +1232,20 @@ def _resolve_spatial_map_action_raw(
                 }
             )
         cam = muni_cam or _compute_camera_from_features(tagged, DEFAULT_STATE_CAM)
+        scope_title_suffix = f" ({muni_label})" if muni_label else ""
         return {
             "intent": "walkable_15m_deficit" if want_deficit else "walkable_15m",
-            "title": ("15-Min City Underserved Zones" if want_deficit else "Top 15-Minute Walkable Zones") if is_en else ("Zonas con Peor Acceso a Clínicas y Servicios 15-Min" if want_deficit else "Mejores Zonas Ciudad 15-Min"),
-            "subtitle": (
-                f"{len(tagged)} AGEBs + Essential Services & Transit"
+            "requested_municipality_codes": list(req_codes),
+            "scope_header": muni_label or "Estado BCS",
+            "title": (
+                ("Worst 15-Min & Clinic Access" if want_deficit else "Top 15-Minute Walkable Zones") + scope_title_suffix
                 if is_en
-                else f"{len(tagged)} AGEBs + Equipamiento y Transporte"
+                else ("Peor Acceso a Clínicas y Servicios" if want_deficit else "Mejores Zonas Ciudad 15-Min") + scope_title_suffix
+            ),
+            "subtitle": (
+                f"{len(tagged)} AGEBs en {muni_label or 'BCS'} + Clínicas verificadas y Transporte"
+                if not is_en
+                else f"{len(tagged)} AGEBs in {muni_label or 'BCS'} + Verified Clinics & Transit"
             ),
             "matched_count": len(tagged),
             "layers_to_enable": ["agebs", "services", "transit"],
@@ -1185,7 +1255,7 @@ def _resolve_spatial_map_action_raw(
             "legend": [
                 {
                     "label": (
-                        ("Worst Access / Underserved" if is_en else "Peor Acceso / Déficit de Servicios")
+                        ("Worst Access / Underserved" if is_en else "Peor Acceso a Clínicas")
                         if want_deficit
                         else ("High 15-Min Accessibility" if is_en else "Alta Accesibilidad 15-Min")
                     ),
@@ -1193,7 +1263,12 @@ def _resolve_spatial_map_action_raw(
                 }
             ],
             "highlight_geojson": _fit_geojson_size(tagged),
-            "analysis_context": {"mode": "underserved" if want_deficit else "highest", "agebs": top_items[:8]},
+            "analysis_context": {
+                "mode": "underserved" if want_deficit else "highest",
+                "requested_municipality_codes": list(req_codes),
+                "clinic_access_comparison": clinic_cmp,
+                "agebs": top_items[:10],
+            },
         }
 
     # 8. Infill Housing / Zoning / Density

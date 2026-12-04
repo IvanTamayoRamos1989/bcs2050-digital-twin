@@ -10,6 +10,14 @@ import unicodedata
 from typing import Any
 
 from backend.config import get_3dtiles_tileset_url, get_runtime_capabilities, use_bigquery
+from backend.domain_calculators import (
+    build_infill_constraint_waterfall,
+    build_reconciled_water_ledger,
+    evaluate_suds_catchment_response,
+    explain_grid_hosting_quantities,
+    size_bess_for_service,
+)
+from backend.evidence_contract import build_analysis_contract, get_geographic_coverage
 from backend.params_bcs2050 import (
     SIBCS_MIN_RESERVE_MARGIN_PCT,
     SIBCS_SUBSTATION_ALERT_RATIO,
@@ -115,7 +123,7 @@ _LENS_NAME_EN: dict[str, str] = {
 
 _VERDICT_EN: dict[str, str] = {
     "ALERTA_CRITICA": "Critical Alert",
-    "APROBADO": "Aligned",
+    "FAVORABLE_ANALITICO": "Analytically Favorable",
     "CONDICIONADO": "Conditional",
     "EN_RIESGO": "At Risk",
     "OPTIMO": "Optimal",
@@ -196,6 +204,7 @@ def run_twin_simulation(
     enforce_data_limits: bool = False,
     playbook_id: str | None = None,
     _include_bau_delta: bool = True,
+    access_scope: str = "public",
 ) -> dict[str, Any]:
     lang = "en" if str(language).strip().lower().startswith("en") else "es"
     bq_flag = use_bigquery()
@@ -323,24 +332,30 @@ def run_twin_simulation(
         language=lang,
     )
 
+    baseline_id = f"bau-{scope_id}-{target_year}-limits_{int(bool(enforce_data_limits))}"
     if _include_bau_delta:
+        # TR04: Use the IDENTICAL constraint policy & baseline_id so headline, A/B, AI & export share one BAU reference
         bau_sim = run_twin_simulation(
             scope_id=scope_id,
             scenario_name="BAU_TENDENCIAL",
             custom_levers=None,
             target_year=target_year,
             language=lang,
-            enforce_data_limits=False,
+            enforce_data_limits=enforce_data_limits,
             playbook_id=None,
             _include_bau_delta=False,
+            access_scope=access_scope,
         )
         bau_yr = bau_sim["active_year_snapshot"]
         bau_2050 = bau_sim["trajectory"][-1]
         cur_2050 = traj[-1]
-        scen_aq = round(float(yr_point["aquifer_effective_balance_hm3_yr"]), 2)
-        bau_aq = round(float(bau_yr["aquifer_effective_balance_hm3_yr"]), 2)
+        scen_aq = round(float(yr_point["aquifer_effective_balance_hm3_yr"]), 3)
+        bau_aq = round(float(bau_yr["aquifer_effective_balance_hm3_yr"]), 3)
         active_delta_pack = {
             "year": int(yr_point["year"]),
+            "baseline_id": baseline_id,
+            "bau_counterfactual_mode": "constrained_by_data" if enforce_data_limits else "raw_unconstrained",
+            "aquifer_delta_unit": "hm3/yr",
             "sdi_delta": round(float(yr_point["sdi_score_100"]) - float(bau_yr["sdi_score_100"]), 1),
             "scenario_sdi": round(float(yr_point["sdi_score_100"]), 1),
             "bau_sdi": round(float(bau_yr["sdi_score_100"]), 1),
@@ -389,7 +404,65 @@ def run_twin_simulation(
         )
 
     sub_sat_ratio = float((limits_pack.get("data_envelope") or {}).get("substation_saturation_ratio") or 0.85)
+    scope_peak_mw = float((limits_pack.get("feasible_potential") or {}).get("scope_peak_demand_mw") or 210.8)
+    hosting_cap_pct = float((limits_pack.get("feasible_potential") or {}).get("grid_hosting_cap_pct") or 12.0)
+
+    aq_dma_base = float(base_profile.get("aquifer_dma_hm3") or -13.488)
+    yr_aq_bal = float(yr_point.get("aquifer_effective_balance_hm3_yr") or 0.0)
+    desal_hm3 = round(float(levers.get("desalination_added_lps") or 0.0) * 0.031536 * progress, 3)
+    reuse_gain_hm3 = round(max(0.0, (float(levers.get("ptar_reuse_target_pct") or 18.0) - float(base_profile.get("reuse_pct") or 18.0)) / 100.0) * 14.0 * progress, 3)
+    eff_gain_hm3 = round(max(0.0, (float(levers.get("water_efficiency_target_pct") or 58.0) - float(base_profile.get("physical_efficiency_pct") or 58.0)) / 100.0) * 16.0 * progress, 3)
+    growth_drop_hm3 = round(max(0.0, yr_aq_bal - (aq_dma_base + desal_hm3 + reuse_gain_hm3 + eff_gain_hm3)) * -1.0 if (aq_dma_base + desal_hm3 + reuse_gain_hm3 + eff_gain_hm3 - yr_aq_bal) < 0 else (aq_dma_base + desal_hm3 + reuse_gain_hm3 + eff_gain_hm3 - yr_aq_bal), 3)
+
+    water_ledger = build_reconciled_water_ledger(
+        scope_id=sim["scope_id"],
+        aquifer_dma_hm3_yr=aq_dma_base,
+        baseline_urban_demand_hm3_yr=round(float(base_profile.get("population") or 100_000) * 0.00008, 3),
+        incremental_growth_demand_hm3_yr=growth_drop_hm3,
+        efficiency_savings_hm3_yr=eff_gain_hm3,
+        incremental_reuse_potable_offset_hm3_yr=reuse_gain_hm3,
+        incremental_desal_supply_hm3_yr=desal_hm3,
+        projected_modeled_balance_hm3_yr=yr_aq_bal,
+    )
+    bess_sizing = size_bess_for_service(
+        usable_mwh=required_bess_mwh,
+        inverter_mw=round(max(10.0, deployed_solar_mw * 0.45), 1),
+        protected_load_mw=round(scope_peak_mw * 0.30, 1),
+    )
+    grid_hosting_detail = explain_grid_hosting_quantities(
+        scope_id=sim["scope_id"],
+        scope_peak_demand_mw=scope_peak_mw,
+        firm_capacity_mw=float(base_profile.get("firm_capacity_mw") or 689.0),
+        substation_utilization_ratio=sub_sat_ratio,
+        hosting_cap_pct=hosting_cap_pct,
+        max_solar_with_bess_mw=max_solar_with_bess_mw,
+    )
+    suds_response = evaluate_suds_catchment_response(
+        suds_coverage_pct=float(levers.get("suds_coverage_pct") or 12.0) * progress,
+    )
+    coverage = get_geographic_coverage(sim["scope_id"])
+    contract = build_analysis_contract(
+        scope_id=sim["scope_id"],
+        geography_ids=[sim["scope_id"]],
+        geography_type="state" if sim["scope_id"] == "03" else "municipality",
+        scenario_id=effective_scenario,
+        baseline_id=baseline_id,
+        horizon_year=target_year,
+        method_version="ontology_v3+domain_calculators_v1",
+        calculations={
+            "sdi_score": round(float(yr_point["sdi_score_100"]), 2),
+            "aquifer_effective_balance_hm3_yr": round(yr_aq_bal, 3),
+            "sibcs_reserve_margin_pct": round(float(yr_point["sibcs_reserve_margin_pct"]), 1),
+            "deployed_rooftop_solar_mw": deployed_solar_mw,
+            "required_bess_mwh": required_bess_mwh,
+            "enforce_data_limits": bool(enforce_data_limits),
+        },
+        access_scope=access_scope,
+    )
+
     result = {
+        "analysis_id": contract["analysis_id"],
+        "baseline_id": baseline_id,
         "scope_id": sim["scope_id"],
         "scope_name": sim["scope_name"],
         "scope_level": sim["scope_level"],
@@ -413,6 +486,12 @@ def run_twin_simulation(
         "ageb_deltas": ageb_deltas,
         "vvuq": vvuq_meta,
         "data_constraints": data_constraints,
+        "water_ledger": water_ledger,
+        "bess_sizing": bess_sizing,
+        "grid_hosting_detail": grid_hosting_detail,
+        "suds_catchment_response": suds_response,
+        "coverage": coverage,
+        "analysis_contract": contract,
     }
     with _ONTOLOGY_CACHE_LOCK:
         _SIM_CACHE[cache_key] = (time.monotonic(), result)
@@ -555,6 +634,11 @@ def compute_goal_gap(
     }
 
     infill_cov_p50 = round(min(100.0, (infill_cap / max(1, infill_homes_needed)) * 100.0), 1)
+    water_headroom_hm3 = float((limits_pack.get("feasible_potential") or {}).get("water_headroom_hm3_yr") or 12.0)
+    infill_waterfall = build_infill_constraint_waterfall(
+        technical_infill_homes=infill_cap,
+        water_headroom_hm3_yr=water_headroom_hm3,
+    )
     goal_vvuq = build_vvuq_block(
         engine_family="BCS2050 Goal-Gap Inverse Normative Solver (SHCP-CEPEP CAPEX + City15)",
         calibration_dataset=(
@@ -606,6 +690,7 @@ def compute_goal_gap(
         "infill_homes_needed": infill_homes_needed,
         "zoned_infill_capacity_homes": infill_cap,
         "infill_absorption_coverage_pct": infill_cov_p50,
+        "infill_waterfall": infill_waterfall,
         "target_solar_mw": target_solar_mw,
         "grid_solar_cap_mw": round(grid_solar_cap, 1),
         "solar_capped_by_grid": bool(solar_pot_mw * (target_rooftop_solar_pct / 100.0) > grid_solar_cap),

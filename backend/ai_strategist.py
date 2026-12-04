@@ -12,6 +12,13 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from backend.config import get_chat_model, get_gemini_location, use_bigquery, use_vertex_strategist
+from backend.domain_calculators import calculate_water_demand_synthetic
+from backend.evidence_contract import (
+    ANALYSIS_REGISTRY,
+    TASK_TELEMETRY,
+    classify_evidence,
+    get_release_manifest,
+)
 from backend.metadata_catalog import CANONICAL_KPI_RECONCILIATION
 from backend.params_bcs2050 import (
     CANONICAL_MUNICIPAL_AQUIFER,
@@ -20,7 +27,19 @@ from backend.params_bcs2050 import (
     get_params_catalog,
 )
 from backend.planning_catalog import PLANNING_INSTRUMENTS_BY_ID, get_applicable_instruments
-from backend.spatial_chat_engine import MUN_BBOXES, _detect_all_geo_focuses, _in_bbox, detect_query_language, resolve_spatial_map_action
+from backend.security import (
+    sanitize_markdown_output,
+    validate_safe_external_url,
+    wrap_untrusted_context,
+)
+from backend.spatial_chat_engine import (
+    MUN_BBOXES,
+    _detect_all_geo_focuses,
+    _in_bbox,
+    detect_query_language,
+    detect_synthetic_water_query,
+    resolve_spatial_map_action,
+)
 from backend.spatial_store import load_layer_geojson
 from backend.simulation_bridge import (
     answer_strategist_chat,
@@ -566,13 +585,15 @@ def _clean_doc_title(doc_id: Any, source_uri: Any = None, language: str = "es") 
 
 
 def _resolve_citation_source_uri(doc_id: str, raw_uri: Any = None, sector_or_type: str = "") -> str:
-    """H9: Guarantee every citation carries a non-null, verifiable URI or canonical institutional reference."""
-    uri = str(raw_uri or "").strip()
+    """H9/TR06: Guarantee every citation carries a non-null, safe, verifiable URI or canonical institutional reference."""
+    uri = validate_safe_external_url(str(raw_uri or "").strip())
     if uri:
         return uri
     inst = PLANNING_INSTRUMENTS_BY_ID.get(doc_id)
     if inst and inst.get("source_uri"):
-        return str(inst["source_uri"])
+        safe_inst = validate_safe_external_url(str(inst["source_uri"]))
+        if safe_inst:
+            return safe_inst
     low = f"{doc_id} {sector_or_type}".lower()
     if any(k in low for k in ("conagua", "agua", "aquifer", "acuif", "hidr", "water")):
         return "https://sigagis.conagua.gob.mx/"
@@ -583,7 +604,7 @@ def _resolve_citation_source_uri(doc_id: str, raw_uri: Any = None, sector_or_typ
     if any(k in low for k in ("cenace", "sener", "energ", "sibcs", "pladese", "pamrnt")):
         return "https://www.cenace.gob.mx/"
     if any(k in low for k in ("implan", "cabos", "pdu", "pmdu", "ordenamiento")):
-        return "https://panel.bcs2050.com/docs/normativa"
+        return "https://implanloscabos.gob.mx/"
     return f"https://bcs2050.com/records/{re.sub(r'[^a-zA-Z0-9._-]+', '-', doc_id).strip('-') or 'bcs2050'}"
 
 
@@ -609,6 +630,7 @@ def _format_citations(
         inst_id = str(ch.get("instrument_id") or "BCS2050-PLAN")
         tier = ch.get("hierarchy_tier", 4)
         sector = str(ch.get("sector") or "ordenamiento").upper()
+        inst_meta = PLANNING_INSTRUMENTS_BY_ID.get(inst_id, {})
         citations.append(
             {
                 "doc_id": inst_id,
@@ -620,6 +642,16 @@ def _format_citations(
                 "page_or_section": ch.get("page_or_section") or None,
                 "distance": ch.get("distance"),
                 "excerpt": excerpt,
+                "supports_claim": True,
+                "version": str(inst_meta.get("effective_year") or ch.get("status") or "2026"),
+                "evidence_classification": classify_evidence(
+                    origin="OFFICIAL_AGENCY",
+                    value_kind="ADMINISTRATIVE_RECORD",
+                    legal_role="STATUTORY_INSTRUMENT",
+                    review_state="INSTITUTIONALLY_ISSUED",
+                    source_authority=str(inst_meta.get("issuing_authority") or sector),
+                    reference_period=str(inst_meta.get("effective_year") or ""),
+                ),
             }
         )
 
@@ -644,6 +676,14 @@ def _format_citations(
                 "page_or_section": section or None,
                 "distance": ch.get("distance"),
                 "excerpt": excerpt,
+                "supports_claim": True,
+                "version": "BQ-RAG-v3",
+                "evidence_classification": classify_evidence(
+                    origin="INSTITUTIONAL",
+                    value_kind="ADMINISTRATIVE_RECORD",
+                    legal_role="ADVISORY_ANALYSIS",
+                    review_state="CHECKED",
+                ),
             }
         )
 
@@ -688,23 +728,28 @@ def _prepare_strategist_state(
     scope_id: str,
     scenario_name: str,
     language: str,
+    active_analysis_id: str | None = None,
+    selected_feature_context: dict[str, Any] | None = None,
+    access_scope: str = "public",
 ) -> dict[str, Any]:
     """Compute language-detected grounded context, spatial overlay, and deterministic fallback baseline."""
     lang = detect_query_language(query, fallback=language)
     mentioned_focuses = _detect_all_geo_focuses(query, scope_id)
     multi_muni = len(mentioned_focuses) >= 2
-    muni_filter = None if multi_muni else _scope_to_municipality(scope_id)
+    focused_codes = {mc for mc, _lbl, _cam in mentioned_focuses}
+    effective_scope = "03" if (multi_muni and scope_id not in focused_codes) else scope_id
+    muni_filter = None if multi_muni else _scope_to_municipality(effective_scope)
     summary = load_summary()
 
     with ThreadPoolExecutor(max_workers=5) as pool:
         f_sim = pool.submit(
             run_twin_simulation,
-            scope_id=scope_id,
+            scope_id=effective_scope,
             scenario_name=scenario_name,
             target_year=2050,
             language=lang,
         )
-        f_recs = pool.submit(generate_recommendations, scope_id, language=lang)
+        f_recs = pool.submit(generate_recommendations, effective_scope, language=lang)
         f_rag = pool.submit(
             retrieve_bigquery_rag_chunks,
             query,
@@ -714,12 +759,12 @@ def _prepare_strategist_state(
         f_implan = pool.submit(
             retrieve_implan_loscabos_context,
             query=query,
-            scope_id=scope_id,
+            scope_id=effective_scope,
         )
         f_plan = pool.submit(
             retrieve_planning_intelligence,
             query=query,
-            scope_id=scope_id,
+            scope_id=effective_scope,
             top_k=8,
             language=lang,
         )
@@ -732,10 +777,10 @@ def _prepare_strategist_state(
     plan_catalog = plan_intel.get("catalog") or {}
     plan_chunks = list(plan_intel.get("normative_chunks") or [])
 
-    goal_gap = compute_goal_gap(scope_id=scope_id, language=lang)
+    goal_gap = compute_goal_gap(scope_id=effective_scope, language=lang)
     baseline = answer_strategist_chat(
         query=query,
-        scope_id=scope_id,
+        scope_id=effective_scope,
         scenario_name=scenario_name,
         precomputed_recs=recs,
         precomputed_sim=sim,
@@ -809,8 +854,15 @@ def _prepare_strategist_state(
             seen_cmp.add(mc)
             m_row = dict(muns[mc])
             compared_municipalities.append({"code": mc, **m_row})
-    if scope_id in muns and scope_id not in seen_cmp and compared_municipalities:
+    # AI04: Only auto-append active scope when not running an explicit multi-city comparison.
+    if not multi_muni and scope_id in muns and scope_id not in seen_cmp and compared_municipalities:
         compared_municipalities.append({"code": scope_id, **dict(muns[scope_id])})
+
+    active_analysis_contract = (
+        ANALYSIS_REGISTRY.get(active_analysis_id, access_scope=access_scope)
+        if active_analysis_id
+        else None
+    )
 
     params_catalog = get_params_catalog(language=lang)
 
@@ -927,6 +979,8 @@ def _prepare_strategist_state(
         },
         "kpi_reconciliation": CANONICAL_KPI_RECONCILIATION.get("canonical_official_baseline", CANONICAL_KPI_RECONCILIATION),
         "implan_los_cabos_v3": implan_ctx,
+        "active_analysis_contract": active_analysis_contract,
+        "selected_feature_context": selected_feature_context,
         "rag_document_chunks": [
             {
                 "doc_id": c["doc_id"],
@@ -934,7 +988,7 @@ def _prepare_strategist_state(
                 "municipality_code": c.get("municipality_code"),
                 "page_or_section": c.get("page_or_section"),
                 "cosine_distance": c.get("distance"),
-                "excerpt": c["chunk_text"][:500],
+                "excerpt": wrap_untrusted_context(str(c["doc_id"]), str(c["chunk_text"][:500])),
             }
             for c in rag_chunks[:4]
         ],
@@ -978,7 +1032,10 @@ def _prepare_strategist_state(
                     "status": c["status"],
                     "page_or_section": c.get("page_or_section"),
                     "cosine_distance": c.get("distance"),
-                    "excerpt": re.sub(r"^\[Instrumento:[^\]]+\]\s*", "", c.get("chunk_text") or "")[:650],
+                    "excerpt": wrap_untrusted_context(
+                        str(c["instrument_id"]),
+                        re.sub(r"^\[Instrumento:[^\]]+\]\s*", "", c.get("chunk_text") or "")[:650],
+                    ),
                 }
                 for c in plan_chunks[:8]
             ],
@@ -1019,11 +1076,15 @@ def _prepare_strategist_state(
         "context_payload": context_payload,
         "rag_chunks": rag_chunks,
         "plan_chunks": plan_chunks,
+        "plan_catalog": plan_catalog,
         "implan_ctx": implan_ctx,
         "tools_used": tools_used,
         "citations": citations,
         "lineage": lineage,
         "fallback_md": fallback_md,
+        "active_analysis_id": active_analysis_id,
+        "active_analysis_contract": active_analysis_contract,
+        "selected_feature_context": selected_feature_context,
     }
 
 
@@ -1159,6 +1220,36 @@ def _build_grounded_fallback_markdown(
         )
         parts.append(f"**{hdr}**\n{w_lines}")
 
+    clinic_cmp = ctx.get("clinic_access_comparison")
+    if isinstance(clinic_cmp, dict) and clinic_cmp.get("municipalities"):
+        tag_mod = "[MODELED]" if lang == "en" else "[MODELADO]"
+        tag_of = "[OFFICIAL]" if lang == "en" else "[OFICIAL]"
+        if lang == "en":
+            chdr = (
+                f"| Municipality | Clinics {tag_of} | Pop. Weight {tag_of} | Weighted Travel {tag_mod} | <=15 min {tag_mod} | <=30 min {tag_mod} | >5 km {tag_mod} |\n"
+                "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+            )
+        else:
+            chdr = (
+                f"| Municipio | Clínicas {tag_of} | Pob. Analizada {tag_of} | Viaje Med. Pond. {tag_mod} | <=15 min {tag_mod} | <=30 min {tag_mod} | >5 km {tag_mod} |\n"
+                "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"
+            )
+        crows = "\n".join(
+            f"| {row['municipality_name']} ({row['municipality_code']}) | {row.get('verified_primary_clinics_count', 0)} | {int(row.get('total_population_evaluated') or 0):,} | "
+            + (f"{row['population_weighted_travel_min']:.1f} min" if row.get("population_weighted_travel_min") is not None else "N/A")
+            + f" | {float(row.get('pop_within_15_min_pct') or 0):.1f}% | {float(row.get('pop_within_30_min_pct') or 0):.1f}% | {int(row.get('unreachable_population_gt_5km') or 0):,} hab |"
+            for row in clinic_cmp["municipalities"]
+        )
+        ctitle = (
+            "**Primary Clinic Accessibility Comparison (Scoped Request):**"
+            if lang == "en"
+            else "**Comparativa de Acceso a Clínicas de Primer Nivel (Alcance Solicitado):**"
+        )
+        parts.append(
+            f"{ctitle}\n{chdr}\n{crows}\n\n"
+            f"- *{clinic_cmp.get('clinic_inventory_source', '')}* — {clinic_cmp.get('method_limitation', '')}"
+        )
+
     if compared_municipalities and len(compared_municipalities) >= 2:
         tag_of = "[OFFICIAL]" if lang == "en" else "[OFICIAL]"
         tag_mod = "[MODELED]" if lang == "en" else "[MODELADO]"
@@ -1173,7 +1264,9 @@ def _build_grounded_fallback_markdown(
         parts.append(f"{hdr}\n{rows}")
 
     raw_base = baseline.get("answer_markdown") or ""
-    if raw_base:
+    is_multi_cmp = bool(compared_municipalities and len(compared_municipalities) >= 2)
+    cmp_codes = {m.get("code") for m in (compared_municipalities or [])}
+    if raw_base and not (is_multi_cmp and baseline.get("scope_id") not in cmp_codes):
         parts.append(raw_base)
 
     q_low = (query or "").lower()
@@ -1222,19 +1315,269 @@ def _build_system_instruction(lang: str) -> str:
     )
 
 
+def _compute_scoped_verification_status(
+    *,
+    engine_mode: str,
+    citations: list[dict[str, Any]],
+    plan_catalog: dict[str, Any] | None = None,
+    lang: str = "es",
+    is_synthetic: bool = False,
+) -> tuple[str, str]:
+    """TR07: Compute scoped provenance status; never emit an unconditional 'Verificado' badge over conflicts."""
+    if is_synthetic:
+        return (
+            "synthetic_user_assumptions",
+            "Deterministic Calc · User Assumptions" if lang == "en" else "Cálculo Determinista · Supuestos de Usuario",
+        )
+    gaps = (plan_catalog or {}).get("gaps") or []
+    prelacion = (plan_catalog or {}).get("prelacion_rules") or []
+    has_conflict_or_gap = bool(gaps) and any("conflict" in str(r).lower() or "rechaz" in str(g.get("summary", "")).lower() or "supersed" in str(g.get("summary", "")).lower() for g in gaps for r in (prelacion or [""]))
+    if has_conflict_or_gap:
+        return (
+            "unresolved_conflict_review_required",
+            "Sourced · Normative Review Required" if lang == "en" else "Con Fuentes · Revisión Normativa Requerida",
+        )
+    if citations and engine_mode == "vertex_gemini_grounded":
+        return (
+            "sourced_and_calculated",
+            "LLM Synthesis + Cited Sources" if lang == "en" else "Síntesis IA + Fuentes Citadas",
+        )
+    if citations:
+        return (
+            "deterministic_fallback",
+            "Deterministic Baseline · Cited Sources" if lang == "en" else "Línea Base Determinista · Fuentes Citadas",
+        )
+    return (
+        "deterministic_fallback",
+        "Deterministic Modeled Output" if lang == "en" else "Resultado Modelado Determinista",
+    )
+
+
+def _build_structured_assessment(
+    *,
+    query: str,
+    scope_id: str,
+    scope_name: str,
+    scenario_name: str,
+    verification_status: str,
+    engine_mode: str,
+    citations: list[dict[str, Any]],
+    plan_catalog: dict[str, Any] | None = None,
+    map_action: dict[str, Any] | None = None,
+    conclusion: str = "",
+    lang: str = "es",
+    is_synthetic: bool = False,
+) -> dict[str, Any]:
+    """AI08 / AI05: Structured, machine-readable conclusion separating synthesis vs calculation."""
+    gaps = (plan_catalog or {}).get("gaps") or []
+    unresolved = [
+        {"id": g.get("instrument_id"), "title": g.get("name"), "summary": g.get("summary")}
+        for g in gaps[:4]
+    ]
+    req_codes = (map_action or {}).get("requested_municipality_codes") or [scope_id]
+    return {
+        "status": verification_status,
+        "conclusion": conclusion,
+        "scope_geography": req_codes,
+        "scope_name": scope_name,
+        "scenario_or_baseline": "synthetic_assumptions" if is_synthetic else scenario_name,
+        "synthesis_disclosure": (
+            "deterministic_calculation"
+            if is_synthetic or engine_mode != "vertex_gemini_grounded"
+            else "llm_synthesis_of_verified_sources"
+        ),
+        "evidence_used": [
+            {
+                "doc_id": c.get("doc_id"),
+                "title": c.get("display_title"),
+                "source_uri": c.get("source_uri"),
+                "supports_claim": bool(c.get("supports_claim", True)),
+                "classification": c.get("evidence_classification"),
+            }
+            for c in citations[:6]
+        ],
+        "unresolved_items": unresolved,
+        "recommended_actions": (
+            ["Validar parámetros de proyecto en campo y confirmar pérdidas físicas reales de red."]
+            if is_synthetic
+            else ["Revisar fuentes oficiales vinculadas y, en su caso, validar dictamen ante autoridad municipal."]
+        ),
+    }
+
+
+def _build_synthetic_water_response(
+    *,
+    query: str,
+    spec: dict[str, Any],
+    scope_id: str,
+    scenario_name: str,
+    language: str,
+) -> dict[str, Any]:
+    """AI03 / T11 / UX07: Isolated deterministic synthetic water demand response without irrelevant map/grounding noise."""
+    t0 = time.perf_counter()
+    lang = detect_query_language(query, fallback=language)
+    calc = calculate_water_demand_synthetic(
+        dwellings=spec.get("dwellings"),
+        persons_per_dwelling=spec.get("persons_per_dwelling"),
+        liters_per_person_day=spec.get("liters_per_person_day"),
+        loss_pct_on_supply=spec.get("loss_pct_on_supply"),
+        days_per_year=int(spec.get("days_per_year") or 365),
+        is_synthetic_assumption=True,
+    )
+    if calc["status"] == "MISSING_PARAMETERS":
+        missing_str = ", ".join(calc["missing_parameters"])
+        answer_md = (
+            f"**Faltan parámetros para el cálculo determinista de demanda hídrica** ({missing_str}).\n\n"
+            f"Por favor especifica todos los supuestos numéricos (`viviendas`, `hab/viv`, `L/hab/día`, `% pérdidas sobre suministro`) para no inferir normas locales en un supuesto sintético."
+            if lang != "en"
+            else f"**Missing parameters for deterministic water-demand calculation** ({missing_str}).\n\n"
+            f"Please specify all numeric inputs (`dwellings`, `persons/home`, `L/person/day`, `% supply losses`) so local baselines are not silently mixed into a synthetic test."
+        )
+    else:
+        inp = calc["inputs"]
+        net = calc["net_demand"]
+        gross = calc["gross_supply"]
+        losses = calc["physical_losses"]
+        desal_kwh_m3 = float(PARAMS_BCS2050["desal_energy_kwh_per_m3"]["value"])
+        desal_capex_per_lps = float(PARAMS_BCS2050["desal_capex_mdp_per_lps"]["value"])
+        swro_mw = (gross["lps"] * 86.4 * desal_kwh_m3) / 24.0 / 1000.0
+        swro_capex_mdp = gross["lps"] * desal_capex_per_lps
+        if lang == "en":
+            answer_md = (
+                f"**Deterministic Water Demand Calculation (`{calc['method_version']}` · Synthetic User Assumptions)**\n\n"
+                f"{calc['synthetic_assumption_label']}\n\n"
+                f"| Metric | Net End-Use Demand | Physical Losses ({inp['loss_pct_on_supply']:.1f}% of gross) | Gross Supply Required |\n"
+                f"| --- | ---: | ---: | ---: |\n"
+                f"| Daily flow | **`{net['m3_day']:,.2f} m³/d`** | `{losses['m3_day']:,.2f} m³/d` | **`{gross['m3_day']:,.2f} m³/d`** |\n"
+                f"| Continuous flow | **`{net['lps']:.2f} L/s`** | — | **`{gross['lps']:.2f} L/s`** |\n"
+                f"| Annual volume ({inp['days_per_year']} d) | **`{net['hm3_yr']:.4f} hm³/yr`** | — | **`{gross['hm3_yr']:.4f} hm³/yr`** |\n\n"
+                f"- **Population served:** `{int(inp['population_served']):,}` hab (`{int(inp['dwellings']):,}` homes × `{inp['persons_per_dwelling']}` hab/home × `{inp['liters_per_person_day']}` L/hab/d).\n"
+                f"- **Mass balance:** `{calc['formula_trace']}`\n"
+                f"- **SWRO equivalence (gross):** `{gross['lps']:.2f} L/s`, `{swro_mw:.2f} MW` continuous (`{desal_kwh_m3}` kWh/m³), `{swro_capex_mdp:,.1f} MDP` CAPEX (`{desal_capex_per_lps}` MDP/lps)."
+            )
+        else:
+            answer_md = (
+                f"**Cálculo Determinista de Demanda Hídrica (`{calc['method_version']}` · Supuesto Sintético de Usuario)**\n\n"
+                f"{calc['synthetic_assumption_label']}\n\n"
+                f"| Concepto | Demanda Neta (Usuario) | Pérdidas Físicas ({inp['loss_pct_on_supply']:.1f}% s/ suministro bruto) | Extracción / Suministro Bruto Requerido |\n"
+                f"| --- | ---: | ---: | ---: |\n"
+                f"| Caudal diario | **`{net['m3_day']:,.2f} m³/d`** | `{losses['m3_day']:,.2f} m³/d` | **`{gross['m3_day']:,.2f} m³/d`** |\n"
+                f"| Caudal continuo | **`{net['lps']:.2f} L/s`** | — | **`{gross['lps']:.2f} L/s`** |\n"
+                f"| Volumen anual ({inp['days_per_year']} d) | **`{net['hm3_yr']:.4f} hm³/año`** | — | **`{gross['hm3_yr']:.4f} hm³/año`** |\n\n"
+                f"- **Población atendida:** `{int(inp['population_served']):,}` hab (`{int(inp['dwellings']):,}` viviendas × `{inp['persons_per_dwelling']}` hab/viv × `{inp['liters_per_person_day']}` L/hab/día).\n"
+                f"- **Balance de masas:** `{calc['formula_trace']}`\n"
+                f"- **Equivalencia desaladora SWRO (s/ bruto):** `{gross['lps']:.2f} L/s`, `{swro_mw:.2f} MW` continuos (`{desal_kwh_m3}` kWh/m³), `{swro_capex_mdp:,.1f} MDP` CAPEX (`{desal_capex_per_lps}` MDP/lps)."
+            )
+
+    calc_citation = {
+        "doc_id": "BCS2050-CALC-WATER-DEMAND",
+        "display_title": f"BCS2050 Deterministic Calculator · {calc['method_version']}",
+        "chunk_id": "domain_calculators.calculate_water_demand_synthetic",
+        "doc_type": "DETERMINISTIC_CALCULATOR",
+        "municipality_code": None,
+        "source_uri": "/api/twin/tools/water-demand",
+        "page_or_section": "Net vs Gross Supply Mass Balance",
+        "distance": 0.0,
+        "excerpt": calc.get("formula_trace") or calc.get("clarification_needed") or "Cálculo determinista.",
+        "supports_claim": True,
+        "version": calc["method_version"],
+        "evidence_classification": calc["evidence"],
+    }
+    no_layer_action = {
+        "intent": "none",
+        "clear_previous_layers": True,
+        "title": "Deterministic calculation (no map layer)" if lang == "en" else "Cálculo determinista (sin capa)",
+        "subtitle": "Isolated from prior spatial overlays" if lang == "en" else "Aislado de capas espaciales previas",
+        "matched_count": 0,
+        "layers_to_enable": [],
+        "layers_to_disable": ["aquifers", "tandeo", "waterNetworkLc", "anps", "poer", "hazardAtlas", "landTenure", "powerGrid"],
+        "legend": [],
+        "cited_locations": [],
+    }
+    ver_status, ver_badge = _compute_scoped_verification_status(
+        engine_mode="deterministic_calculator",
+        citations=[calc_citation],
+        lang=lang,
+        is_synthetic=True,
+    )
+    assessment = _build_structured_assessment(
+        query=query,
+        scope_id=scope_id,
+        scope_name="Supuesto sintético aislado" if lang != "en" else "Isolated synthetic fixture",
+        scenario_name=scenario_name,
+        verification_status=ver_status,
+        engine_mode="deterministic_calculator",
+        citations=[calc_citation],
+        map_action=no_layer_action,
+        conclusion=calc.get("clarification_needed") or f"Gross {calc['gross_supply']['m3_day']:,.2f} m3/d ({calc['gross_supply']['lps']:.2f} L/s)",
+        lang=lang,
+        is_synthetic=True,
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    TASK_TELEMETRY.record(
+        task_type="chat_synthetic_water_calc",
+        status="succeeded" if calc["status"] == "OK" else "needs_clarification",
+        duration_ms=elapsed_ms,
+        tool_calls=1,
+    )
+    return {
+        "query": query,
+        "scope_id": scope_id,
+        "scope_name": assessment["scope_name"],
+        "language": lang,
+        "engine_mode": "deterministic_calculator",
+        "model_used": None,
+        "tools_used": ["domain_calculators.calculate_water_demand_synthetic"],
+        "citations": [calc_citation],
+        "uncertainty_note": (
+            "Calculation executed strictly from user-supplied assumptions; official BCS baselines were omitted on purpose."
+            if lang == "en"
+            else "Cálculo ejecutado exclusivamente con los supuestos de la consulta; las líneas base oficiales no se mezclan con escenarios sintéticos."
+        ),
+        "implan_context_used": False,
+        "answer_markdown": sanitize_markdown_output(answer_md),
+        "fly_to": None,
+        "map_action": no_layer_action,
+        "cited_locations": [],
+        "lineage": [f"Deterministic Calculator: {calc['method_version']} (isolated synthetic run)"],
+        "verification_status": ver_status,
+        "verification_badge": ver_badge,
+        "assessment": assessment,
+        "calculation_result": calc,
+        "release_manifest": get_release_manifest(),
+    }
+
+
 def answer_strategist_chat_grounded(
     *,
     query: str,
     scope_id: str = "03",
     scenario_name: str = "COMPACT_SUSTAINABLE_2050",
     language: str = "es",
+    active_analysis_id: str | None = None,
+    selected_feature_context: dict[str, Any] | None = None,
+    access_scope: str = "public",
 ) -> dict[str, Any]:
     """Grounded executive AI Strategist with Vertex AI Gemini + BigQuery RAG + deterministic fallback."""
+    t0 = time.perf_counter()
+    synthetic_spec = detect_synthetic_water_query(query)
+    if synthetic_spec is not None:
+        return _build_synthetic_water_response(
+            query=query,
+            spec=synthetic_spec,
+            scope_id=scope_id,
+            scenario_name=scenario_name,
+            language=language,
+        )
+
     prep = _prepare_strategist_state(
         query=query,
         scope_id=scope_id,
         scenario_name=scenario_name,
         language=language,
+        active_analysis_id=active_analysis_id,
+        selected_feature_context=selected_feature_context,
+        access_scope=access_scope,
     )
     lang = prep["lang"]
     engine_mode = "deterministic_fallback"
@@ -1281,11 +1624,38 @@ def answer_strategist_chat_grounded(
             logger.warning("Vertex AI Gemini generation failed, using deterministic fallback: %s", exc)
             engine_mode = "deterministic_fallback"
 
+    answer_markdown = sanitize_markdown_output(answer_markdown)
     uncertainty_note = _build_uncertainty_note(
         language=lang,
         engine_mode=engine_mode,
         rag_count=len(prep["rag_chunks"]),
         implan_connected=bool(prep["implan_ctx"].get("connected")),
+    )
+    ver_status, ver_badge = _compute_scoped_verification_status(
+        engine_mode=engine_mode,
+        citations=prep["citations"],
+        plan_catalog=prep.get("plan_catalog"),
+        lang=lang,
+    )
+    assessment = _build_structured_assessment(
+        query=query,
+        scope_id=scope_id,
+        scope_name=prep["baseline"]["scope_name"],
+        scenario_name=scenario_name,
+        verification_status=ver_status,
+        engine_mode=engine_mode,
+        citations=prep["citations"],
+        plan_catalog=prep.get("plan_catalog"),
+        map_action=prep.get("public_map_action"),
+        conclusion=answer_markdown.splitlines()[0][:240] if answer_markdown else "",
+        lang=lang,
+    )
+    TASK_TELEMETRY.record(
+        analysis_id=active_analysis_id or f"chat-{uuid.uuid4().hex[:8]}" if "uuid" in globals() else active_analysis_id,
+        task_type="chat_grounded",
+        status="succeeded",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+        tool_calls=len(tools_used),
     )
 
     return {
@@ -1304,6 +1674,11 @@ def answer_strategist_chat_grounded(
         "map_action": prep["public_map_action"],
         "cited_locations": prep["cited_locations"],
         "lineage": prep["lineage"],
+        "verification_status": ver_status,
+        "verification_badge": ver_badge,
+        "assessment": assessment,
+        "active_analysis_id": active_analysis_id,
+        "release_manifest": get_release_manifest(),
     }
 
 
@@ -1313,9 +1688,42 @@ def stream_strategist_chat_grounded(
     scope_id: str = "03",
     scenario_name: str = "COMPACT_SUSTAINABLE_2050",
     language: str = "es",
+    active_analysis_id: str | None = None,
+    selected_feature_context: dict[str, Any] | None = None,
+    access_scope: str = "public",
 ):
     """Streaming NDJSON generator providing immediate progress steps and incremental answer tokens (A-02)."""
+    t0 = time.perf_counter()
     lang = detect_query_language(query, fallback=language)
+    synthetic_spec = detect_synthetic_water_query(query)
+    if synthetic_spec is not None:
+        yield json.dumps(
+            {
+                "type": "status",
+                "step": "intent",
+                "eta_seconds": 1,
+                "label": (
+                    "Deterministic unit-typed calculation (isolated synthetic fixture)…"
+                    if lang == "en"
+                    else "Cálculo determinista tipado (supuesto sintético aislado)…"
+                ),
+            },
+            ensure_ascii=False,
+        ) + "\n"
+        payload = _build_synthetic_water_response(
+            query=query,
+            spec=synthetic_spec,
+            scope_id=scope_id,
+            scenario_name=scenario_name,
+            language=lang,
+        )
+        yield json.dumps({"type": "layer_action", "map_action": payload["map_action"]}, ensure_ascii=False) + "\n"
+        text_out = payload["answer_markdown"]
+        for idx in range(0, len(text_out), 220):
+            yield json.dumps({"type": "delta", "text": text_out[idx : idx + 220]}, ensure_ascii=False) + "\n"
+        yield json.dumps({"type": "done", "payload": payload}, ensure_ascii=False) + "\n"
+        return
+
     yield json.dumps(
         {
             "type": "status",
@@ -1347,6 +1755,9 @@ def stream_strategist_chat_grounded(
         scope_id=scope_id,
         scenario_name=scenario_name,
         language=lang,
+        active_analysis_id=active_analysis_id,
+        selected_feature_context=selected_feature_context,
+        access_scope=access_scope,
     )
     pub_ma = prep["public_map_action"]
     yield json.dumps(
@@ -1427,12 +1838,38 @@ def stream_strategist_chat_grounded(
             accumulated.append(piece)
             yield json.dumps({"type": "delta", "text": piece}, ensure_ascii=False) + "\n"
 
-    answer_markdown = "".join(accumulated).strip() or prep["fallback_md"]
+    answer_markdown = sanitize_markdown_output("".join(accumulated).strip() or prep["fallback_md"])
     uncertainty_note = _build_uncertainty_note(
         language=lang,
         engine_mode=engine_mode,
         rag_count=len(prep["rag_chunks"]),
         implan_connected=bool(prep["implan_ctx"].get("connected")),
+    )
+    ver_status, ver_badge = _compute_scoped_verification_status(
+        engine_mode=engine_mode,
+        citations=prep["citations"],
+        plan_catalog=prep.get("plan_catalog"),
+        lang=lang,
+    )
+    assessment = _build_structured_assessment(
+        query=query,
+        scope_id=scope_id,
+        scope_name=prep["baseline"]["scope_name"],
+        scenario_name=scenario_name,
+        verification_status=ver_status,
+        engine_mode=engine_mode,
+        citations=prep["citations"],
+        plan_catalog=prep.get("plan_catalog"),
+        map_action=pub_ma,
+        conclusion=answer_markdown.splitlines()[0][:240] if answer_markdown else "",
+        lang=lang,
+    )
+    TASK_TELEMETRY.record(
+        analysis_id=active_analysis_id,
+        task_type="chat_stream",
+        status="succeeded",
+        duration_ms=(time.perf_counter() - t0) * 1000.0,
+        tool_calls=len(tools_used),
     )
     final_payload = {
         "query": query,
@@ -1450,5 +1887,10 @@ def stream_strategist_chat_grounded(
         "map_action": pub_ma,
         "cited_locations": prep["cited_locations"],
         "lineage": prep["lineage"],
+        "verification_status": ver_status,
+        "verification_badge": ver_badge,
+        "assessment": assessment,
+        "active_analysis_id": active_analysis_id,
+        "release_manifest": get_release_manifest(),
     }
     yield json.dumps({"type": "done", "payload": final_payload}, ensure_ascii=False) + "\n"

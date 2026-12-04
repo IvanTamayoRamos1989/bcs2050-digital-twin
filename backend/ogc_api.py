@@ -726,6 +726,7 @@ def ogc_collection_mvt_tile(collection_id: str, z: int, y: int, x: int) -> Respo
 class ProcessExecutionRequest(BaseModel):
     inputs: dict[str, Any] = Field(default_factory=dict)
     mode: str | None = None
+    idempotency_key: str | None = None
 
 
 def _get_firestore_db() -> Any | None:
@@ -887,23 +888,52 @@ def ogc_process_execute(process_id: str, body: ProcessExecutionRequest, request:
     prefer = request.headers.get("prefer", "").lower()
     is_async = body.mode == "async" or "respond-async" in prefer
     base = _base_url(request)
+
+    # SE05: Idempotency key deduplication prevents duplicate heavy jobs on retries
+    if body.idempotency_key:
+        with _JOBS_LOCK:
+            for existing in _PROCESS_JOBS.values():
+                if existing.get("processID") == process_id and existing.get("idempotency_key") == body.idempotency_key and existing.get("status") != "cancelled":
+                    return JSONResponse(
+                        status_code=200,
+                        content={k: v for k, v in existing.items() if k != "results"},
+                        headers={"Location": f"{base}/jobs/{existing['jobID']}"},
+                    )
+
     job_id = f"job-{uuid.uuid4().hex[:12]}"
 
     if not is_async:
         result = _execute_process_sync(process_id, body.inputs)
         return JSONResponse(status_code=200, content={"jobID": job_id, "status": "successful", "results": result})
 
+    model_manifest = {
+        "process_id": process_id,
+        "calibrated_local_network": False,
+        "uses_synthetic_or_screening_inputs": process_id in {"arroyo_flood_sfincs", "water_network_wntr", "isochrone_r5py"},
+        "terrain_vertical_datum": "Copernicus GLO-30 DSM (EGM2008 screening, not bare-earth LiDAR)" if process_id == "arroyo_flood_sfincs" else "EPSG:4326 / DEM",
+        "network_limitation": (
+            "Topología sintética / sin calibración SCADA de presiones"
+            if process_id == "water_network_wntr"
+            else ("Sin feeds GTFS vigentes en horario" if process_id == "isochrone_r5py" else "Estándar OGC")
+        ),
+    }
+
     job_entry: dict[str, Any] = {
         "jobID": job_id,
         "processID": process_id,
+        "idempotency_key": body.idempotency_key,
         "type": "process",
         "status": "accepted",
         "execution_backend": "local_threadpool",
+        "model_manifest": model_manifest,
         "created": _utc_iso(),
         "finished": None,
         "results": None,
         "error": None,
-        "links": [{"href": f"{base}/jobs/{job_id}/results", "rel": "http://www.opengis.net/def/rel/ogc/1.0/results"}],
+        "links": [
+            {"href": f"{base}/jobs/{job_id}/results", "rel": "http://www.opengis.net/def/rel/ogc/1.0/results"},
+            {"href": f"{base}/jobs/{job_id}", "rel": "self"},
+        ],
     }
     _save_job_state(job_id, job_entry)
 
@@ -926,12 +956,17 @@ def ogc_process_execute(process_id: str, body: ProcessExecutionRequest, request:
             job_entry["cloud_run_dispatch_fallback_reason"] = str(exc)
 
     def _run_bg() -> None:
+        cur = _load_job_state(job_id) or {}
+        if cur.get("status") == "cancelled":
+            return
         _save_job_state(job_id, {"status": "running"})
         try:
             if process_id in PHYSICS_DISPATCH:
                 res = execute_physics_job_to_cloud(job_id=job_id, process_id=process_id, inputs=body.inputs)
             else:
                 res = _execute_process_sync(process_id, body.inputs)
+            if (_load_job_state(job_id) or {}).get("status") == "cancelled":
+                return
             _save_job_state(
                 job_id,
                 {"status": "successful", "finished": _utc_iso(), "results": res},
@@ -965,6 +1000,18 @@ def ogc_job_status(job_id: str) -> dict[str, Any]:
     return {k: v for k, v in job.items() if k != "results"}
 
 
+@router.post("/jobs/{job_id}/cancel")
+def ogc_job_cancel(job_id: str) -> dict[str, Any]:
+    """SE05: Explicit asynchronous job cancellation returning final cancelled state."""
+    job = _load_job_state(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    if job["status"] in {"accepted", "running"}:
+        _save_job_state(job_id, {"status": "cancelled", "finished": _utc_iso()})
+    latest = _load_job_state(job_id) or job
+    return {k: v for k, v in latest.items() if k != "results"}
+
+
 @router.get("/jobs/{job_id}/results")
 def ogc_job_results(job_id: str) -> JSONResponse:
     job = _load_job_state(job_id)
@@ -973,6 +1020,8 @@ def ogc_job_results(job_id: str) -> JSONResponse:
     status = job["status"]
     results = job.get("results")
     error = job.get("error")
+    if status == "cancelled":
+        return JSONResponse(status_code=200, content={"jobID": job_id, "status": "cancelled"})
     if status in {"accepted", "running"}:
         return JSONResponse(status_code=202, content={"jobID": job_id, "status": status, "execution_backend": job.get("execution_backend")})
     if status == "failed":

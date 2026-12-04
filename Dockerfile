@@ -45,6 +45,9 @@ RUN apt-get update \
     scipy>=1.13.0 \
     networkx>=3.3 \
     wntr>=1.5.0 \
+    six>=1.16.0 \
+    pandas>=2.2.0 \
+    matplotlib>=3.9.0 \
     rasterio>=1.4.0 \
     "h3>=4.1.0" \
     google-genai>=1.0.0 \

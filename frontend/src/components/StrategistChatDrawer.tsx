@@ -4,7 +4,10 @@ import {
   BookOpen,
   Bot,
   ChevronDown,
+  ExternalLink,
   Map,
+  Maximize2,
+  Minimize2,
   Navigation,
   RotateCcw,
   Send,
@@ -13,7 +16,13 @@ import {
   X,
 } from "lucide-react";
 import { TwinAPI } from "../api/client";
-import type { CameraPreset, ChatCitation, ChatMapAction, CitedLocation } from "../types/twin";
+import type {
+  CameraPreset,
+  ChatAssessmentContract,
+  ChatCitation,
+  ChatMapAction,
+  CitedLocation,
+} from "../types/twin";
 
 interface Props {
   open: boolean;
@@ -22,6 +31,9 @@ interface Props {
   scenarioName: string;
   language?: "es" | "en";
   leftSidebarOpen?: boolean;
+  activeAnalysisId?: string | null;
+  selectedFeatureContext?: Record<string, unknown> | null;
+  selectedFeatureLabel?: string | null;
   onFlyTo: (cam: CameraPreset) => void;
   onApplyMapAction?: (action: ChatMapAction) => void;
   onClearMapHighlight?: () => void;
@@ -37,6 +49,9 @@ interface ChatMsg {
   engineMode?: string;
   citations?: ChatCitation[];
   uncertaintyNote?: string | null;
+  verificationStatus?: string;
+  verificationBadge?: string;
+  assessment?: ChatAssessmentContract;
 }
 
 const WELCOME_TEXT: Record<"es" | "en", string> = {
@@ -278,6 +293,9 @@ export const StrategistChatDrawer: React.FC<Props> = ({
   scenarioName,
   language = "es",
   leftSidebarOpen = false,
+  activeAnalysisId = null,
+  selectedFeatureContext = null,
+  selectedFeatureLabel = null,
   onFlyTo,
   onApplyMapAction,
   onClearMapHighlight,
@@ -285,6 +303,7 @@ export const StrategistChatDrawer: React.FC<Props> = ({
   const isEn = language === "en";
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [expandedSources, setExpandedSources] = useState<Record<number, boolean>>({});
   const [statusLabel, setStatusLabel] = useState<string>("");
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
@@ -350,6 +369,8 @@ export const StrategistChatDrawer: React.FC<Props> = ({
           scope_id: scopeId,
           scenario_name: scenarioName,
           language,
+          active_analysis_id: activeAnalysisId,
+          selected_feature_context: selectedFeatureContext,
         },
         {
           onStatus: (_step, label, etaSeconds) =>
@@ -374,8 +395,10 @@ export const StrategistChatDrawer: React.FC<Props> = ({
         },
         ctrl.signal,
       );
-      if (res.map_action) {
+      if (res.map_action && res.map_action.intent !== "none") {
         onApplyMapAction?.(res.map_action);
+      } else if (res.map_action && res.map_action.intent === "none") {
+        onClearMapHighlight?.();
       } else if (res.fly_to) {
         onFlyTo(res.fly_to);
       }
@@ -387,12 +410,15 @@ export const StrategistChatDrawer: React.FC<Props> = ({
           role: "assistant",
           text: res.answer_markdown,
           flyTo: res.fly_to,
-          mapAction: res.map_action ?? null,
+          mapAction: res.map_action && res.map_action.intent !== "none" ? res.map_action : null,
           citedLocations: citedList,
           lineage: res.lineage,
           engineMode: res.engine_mode,
           citations: res.citations,
           uncertaintyNote: res.uncertainty_note,
+          verificationStatus: res.verification_status,
+          verificationBadge: res.verification_badge,
+          assessment: res.assessment,
         };
         if (lastIdx >= 0 && next[lastIdx].role === "assistant") {
           next[lastIdx] = finalMsg;
@@ -427,26 +453,44 @@ export const StrategistChatDrawer: React.FC<Props> = ({
     <div
       role="dialog"
       aria-label={isEn ? "AI Territorial Strategist" : "Estratega Territorial IA"}
-      className={`hig-glass-popover pointer-events-auto absolute bottom-16 z-30 flex h-[500px] w-[400px] max-w-[94vw] max-sm:inset-x-2.5 max-sm:bottom-16 max-sm:w-auto max-sm:h-[68vh] flex-col rounded-[24px] overflow-hidden transition-all ${
+      className={`hig-glass-popover pointer-events-auto absolute bottom-16 z-30 flex ${
+        expanded ? "h-[min(78vh,740px)] w-[min(860px,92vw)]" : "h-[500px] w-[400px]"
+      } max-w-[94vw] max-sm:inset-x-2.5 max-sm:bottom-16 max-sm:w-auto max-sm:h-[68vh] flex-col rounded-[24px] overflow-hidden transition-all ${
         leftSidebarOpen ? "left-4 xl:left-[324px]" : "left-4"
       }`}
     >
       {/* Apple Messages Header */}
       <div className="flex items-center justify-between border-b border-[var(--hig-divider)] px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <div className="ios-ai-pill flex h-8 w-8 items-center justify-center rounded-full">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="ios-ai-pill flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
             <Bot className="h-4 w-4 text-[var(--hig-cyan)]" />
           </div>
-          <div>
-            <p className="text-[13px] font-semibold tracking-tight text-[var(--hig-ink)]">
+          <div className="min-w-0">
+            <p className="text-[13px] font-semibold tracking-tight text-[var(--hig-ink)] truncate">
               {isEn ? "AI Strategist · BCS2050" : "Estratega IA · BCS2050"}
             </p>
-            <p className="text-[10.5px] text-[var(--hig-ink-2)]">
-              {isEn ? "Prompt-to-Map · Vertex AI & BigQuery" : "Mapa por Lenguaje Natural · Vertex AI"}
+            <p className="text-[10.5px] text-[var(--hig-ink-2)] truncate">
+              {selectedFeatureLabel
+                ? `${isEn ? "Context:" : "Selección:"} ${selectedFeatureLabel}`
+                : activeAnalysisId
+                  ? `${isEn ? "Scenario run" : "Corrida"} ${activeAnalysisId}`
+                  : isEn
+                    ? "Prompt-to-Map · Vertex AI & BigQuery"
+                    : "Mapa por Lenguaje Natural · Vertex AI"}
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setExpanded((e) => !e)}
+            aria-label={expanded ? (isEn ? "Compact chat width" : "Compactar panel") : (isEn ? "Expand analysis view" : "Ampliar análisis")}
+            title={expanded ? (isEn ? "Compact view" : "Compactar") : (isEn ? "Expand analysis" : "Ampliar análisis")}
+            className="hidden sm:flex h-8 items-center gap-1 rounded-full bg-[var(--hig-pill-bg)] px-2.5 text-[10.5px] font-semibold text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)] transition-colors cursor-pointer"
+          >
+            {expanded ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+            <span>{expanded ? (isEn ? "Compact" : "Compactar") : (isEn ? "Expand" : "Ampliar análisis")}</span>
+          </button>
           <button
             type="button"
             onClick={handleResetChat}
@@ -492,18 +536,28 @@ export const StrategistChatDrawer: React.FC<Props> = ({
                 : "hig-content-group mr-3 rounded-2xl rounded-bl-sm text-[var(--hig-ink)]"
             }`}
           >
-            {/* Clean Status Pill */}
-            {m.role === "assistant" && m.engineMode && (
-              <div className="mb-1.5 flex items-center gap-1.5">
-                {m.engineMode === "vertex_gemini_grounded" ? (
+            {/* Scoped Verification Pill (TR07 — never global "Verificado" on unresolved conflicts) */}
+            {m.role === "assistant" && (m.verificationBadge || m.engineMode) && (
+              <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                {m.verificationStatus === "unresolved_conflict_review_required" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#FF9F0A]/15 px-2 py-0.5 text-[9.5px] font-semibold text-[var(--hig-amber)]">
+                    <AlertTriangle className="h-3 w-3" />
+                    <span>{m.verificationBadge}</span>
+                  </span>
+                ) : m.verificationStatus === "synthetic_user_assumptions" ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#64D2FF]/15 px-2 py-0.5 text-[9.5px] font-semibold text-[var(--hig-cyan)]">
+                    <Sparkles className="h-3 w-3" />
+                    <span>{m.verificationBadge}</span>
+                  </span>
+                ) : m.engineMode === "vertex_gemini_grounded" ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#30D158]/15 px-2 py-0.5 text-[9.5px] font-semibold text-[var(--hig-green)]">
                     <ShieldCheck className="h-3 w-3" />
-                    <span>{isEn ? "Vertex AI · Grounded" : "Vertex AI · Verificado"}</span>
+                    <span>{m.verificationBadge || (isEn ? "LLM Synthesis + Cited Sources" : "Síntesis IA + Fuentes Citadas")}</span>
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#FF9F0A]/15 px-2 py-0.5 text-[9.5px] font-semibold text-[var(--hig-amber)]">
                     <Sparkles className="h-3 w-3" />
-                    <span>{isEn ? "Spatial Telemetry Engine" : "Motor Telemetría Espacial"}</span>
+                    <span>{m.verificationBadge || (isEn ? "Deterministic Baseline" : "Línea Base Determinista")}</span>
                   </span>
                 )}
               </div>
@@ -598,14 +652,27 @@ export const StrategistChatDrawer: React.FC<Props> = ({
                 </button>
                 {expandedSources[i] && (
                   <div className="space-y-1.5 border-t border-[var(--hig-divider)] p-2.5">
-                    {m.citations.slice(0, 4).map((cit, idx) => (
+                    {m.citations.slice(0, 5).map((cit, idx) => (
                       <div key={`${cit.doc_id}-${idx}`} className="text-[10px] text-[var(--hig-ink-2)]">
-                        <p className="font-semibold text-[var(--hig-ink)]">
-                          {cit.display_title || cit.doc_id}
-                          {cit.page_or_section ? (
-                            <span className="font-normal text-[var(--hig-ink-3)]"> · {cit.page_or_section}</span>
-                          ) : null}
-                        </p>
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-semibold text-[var(--hig-ink)] truncate">
+                            {cit.display_title || cit.doc_id}
+                            {cit.page_or_section ? (
+                              <span className="font-normal text-[var(--hig-ink-3)]"> · {cit.page_or_section}</span>
+                            ) : null}
+                          </p>
+                          {cit.source_uri && (
+                            <a
+                              href={cit.source_uri}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex shrink-0 items-center gap-0.5 text-[9.5px] font-semibold text-[var(--hig-accent)] hover:underline"
+                            >
+                              <ExternalLink className="h-2.5 w-2.5" />
+                              <span>{isEn ? "Source" : "Fuente"}</span>
+                            </a>
+                          )}
+                        </div>
                         {cit.excerpt && (
                           <p className="mt-0.5 line-clamp-2 text-[9.5px] text-[var(--hig-ink-3)]">{cit.excerpt}</p>
                         )}

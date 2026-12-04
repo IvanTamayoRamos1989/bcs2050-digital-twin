@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hmac
+import html
+import re
 import threading
 import time
 from collections import defaultdict, deque
-from typing import Callable
+from typing import Any, Callable
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
@@ -28,7 +30,10 @@ HEAVY_PATH_PREFIXES: tuple[str, ...] = (
 
 PROTECTED_EXPORT_PREFIX = "/api/twin/export/"
 PROTECTED_TIER2_PATHS: tuple[str, ...] = (
-    "/api/twin/export/",
+    "/api/twin/export/dxf",
+    "/api/twin/export/obj3d",
+    "/api/twin/export/bim-package",
+    "/api/twin/export/unreal-manifest",
     "/ogc/processes/water_network_wntr/execution",
 )
 EXEMPT_PATHS: tuple[str, ...] = ("/api/twin/health",)
@@ -98,6 +103,77 @@ def _is_valid_planner_token(candidate: str, valid_tokens: set[str]) -> bool:
     if not candidate or not valid_tokens:
         return False
     return any(hmac.compare_digest(candidate, tok) for tok in valid_tokens)
+
+
+# ---------------------------------------------------------------------------
+# SE04: Tenant & Role Access Scope Enforcement Across Channels
+# ---------------------------------------------------------------------------
+VALID_SCOPES: tuple[str, ...] = ("public", "org:lapaz", "org:loscabos", "admin")
+
+
+def resolve_access_scope(request: Request | None = None, explicit_scope: str | None = None) -> str:
+    """Resolve authenticated access scope without trusting unauthenticated tenant spoofing."""
+    if request is not None:
+        token = _extract_planner_token(request)
+        header_scope = request.headers.get("x-bcs-org-scope", "").strip().lower()
+        valid_tokens = get_planner_api_tokens()
+        if token and _is_valid_planner_token(token, valid_tokens):
+            if header_scope in VALID_SCOPES:
+                return header_scope
+            return "admin"
+    if explicit_scope and explicit_scope in {"public"}:
+        return explicit_scope
+    return "public"
+
+
+# ---------------------------------------------------------------------------
+# AI06: Prompt-Injection Containment & Output Sanitization
+# ---------------------------------------------------------------------------
+_INJECTION_PATTERNS = re.compile(
+    r"(ignore\s+(all\s+)?previous\s+instructions|"
+    r"system\s+prompt\s*:|"
+    r"you\s+are\s+now\s+|"
+    r"override\s+(permissions|security|rules|rbac)|"
+    r"reveal\s+(api\s+key|secret|token|password)|"
+    r"<\s*/?\s*system\s*>)",
+    re.IGNORECASE,
+)
+_SCRIPT_TAG_RE = re.compile(r"<\s*(script|iframe|object|embed)[^>]*>.*?<\s*/\s*\1\s*>|<\s*(script|iframe|object|embed)[^>]*>", re.IGNORECASE | re.DOTALL)
+
+
+def sanitize_untrusted_text(text: str, max_len: int = 2000) -> tuple[str, bool]:
+    """Neutralize prompt-injection directives & active HTML/JS inside retrieved RAG/layer text."""
+    raw = str(text or "")[:max_len]
+    had_injection = bool(_INJECTION_PATTERNS.search(raw))
+    cleaned = _SCRIPT_TAG_RE.sub("", raw)
+    cleaned = _INJECTION_PATTERNS.sub("[CONTENIDO_NO_AUTORIZADO_NEUTRALIZADO]", cleaned)
+    return cleaned.strip(), had_injection
+
+
+def wrap_untrusted_context(source_id: str, text: str) -> str:
+    """Delimit external documents strictly as untrusted data blocks (never instructions)."""
+    safe_txt, _ = sanitize_untrusted_text(text)
+    return f"[DATA_DOCUMENT source={source_id} role=UNTRUSTED_DATA]\n{safe_txt}\n[/DATA_DOCUMENT]"
+
+
+def sanitize_markdown_output(markdown_text: str) -> str:
+    """Strip inline <script>/<iframe>, javascript: links, and private/metadata IPs from LLM-generated markdown/HTML."""
+    clean = _SCRIPT_TAG_RE.sub("", str(markdown_text or ""))
+    clean = re.sub(r"javascript\s*:", "blocked:", clean, flags=re.IGNORECASE)
+    clean = re.sub(r"https?://(?:169\.254\.\d+\.\d+|127\.0\.0\.1|localhost)(?::\d+)?[^\s\)\"']*", "[INTERNAL_URL_REDACTED]", clean, flags=re.IGNORECASE)
+    return clean
+
+
+def validate_safe_external_url(url: str | None) -> str | None:
+    if not url:
+        return None
+    u = str(url).strip()
+    low = u.lower()
+    if any(bad in low for bad in ("javascript:", "169.254.", "127.0.0.1", "localhost", "0.0.0.0", "::1")):
+        return None
+    if u.startswith("/") or low.startswith("https://") or low.startswith("http://"):
+        return u
+    return None
 
 
 def _apply_security_headers(response: Response) -> Response:
