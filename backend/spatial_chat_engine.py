@@ -139,10 +139,64 @@ MUN_BBOXES: dict[str, tuple[float, float, float, float]] = {
 
 DEFAULT_STATE_CAM = {"lon": -111.45, "lat": 25.10, "zoom": 6.6, "pitch": 45.0, "bearing": -12.0}
 
+ALL_THEMATIC_LAYERS: tuple[str, ...] = (
+    "h3Grid",
+    "agebs",
+    "zoning",
+    "aquifers",
+    "tandeo",
+    "waterNetworkLc",
+    "powerGrid",
+    "services",
+    "transit",
+    "poer",
+    "anps",
+    "corridorArcs",
+    "plannedProjects",
+    "airTraffic",
+    "marineTraffic",
+    "arroyosRivers",
+    "hazardAtlas",
+    "parksPublicSpace",
+    "landTenure",
+    "mobilityArterials",
+    "airportsPortsMarinas",
+    "coastalEcosystems",
+    "culturalHeritage",
+    "wasteManagement",
+)
+
+_MUNI_NAMES_BY_CODE: dict[str, str] = {
+    "03001": "Comondú",
+    "03002": "Mulegé",
+    "03003": "La Paz",
+    "03008": "Los Cabos",
+    "03009": "Loreto",
+}
+
 
 def _strip_accents(text: str) -> str:
     return "".join(
         ch for ch in unicodedata.normalize("NFKD", (text or "").lower()) if not unicodedata.combining(ch)
+    )
+
+
+def _mentions_statewide_bcs(q_norm: str) -> bool:
+    return any(
+        tok in q_norm
+        for tok in (
+            "baja california sur",
+            "todo bcs",
+            "toda bcs",
+            "en bcs",
+            "in bcs",
+            "all bcs",
+            "across bcs",
+            "statewide",
+            "todo el estado",
+            "nivel estatal",
+            "toda la peninsula",
+        )
     )
 
 
@@ -156,6 +210,8 @@ def _detect_all_geo_focuses(q_low: str, scope_id: str | None = None) -> list[tup
         if any(_strip_accents(k) in q_norm for k in keywords):
             seen_codes.add(mcode)
             matches.append((mcode, label, cam))
+    if not matches and _mentions_statewide_bcs(q_norm):
+        return []
     if not matches and scope_id and scope_id in MUN_BBOXES:
         fallback_cams = {m: (l, c) for _, m, l, c in GEO_FOCUS_MAP if m == scope_id}
         lbl, cam = fallback_cams.get(scope_id, (scope_id, DEFAULT_STATE_CAM))
@@ -168,6 +224,8 @@ def _detect_geo_focus(q_low: str, scope_id: str) -> tuple[str | None, str | None
     for keywords, mcode, label, cam in GEO_FOCUS_MAP:
         if any(_strip_accents(k) in q_norm for k in keywords):
             return mcode, label, cam
+    if _mentions_statewide_bcs(q_norm):
+        return None, "Baja California Sur", DEFAULT_STATE_CAM
     if scope_id in MUN_BBOXES:
         fallback_cams = {m: c for _, m, _, c in GEO_FOCUS_MAP if m == scope_id}
         return scope_id, None, fallback_cams.get(scope_id)
@@ -325,20 +383,50 @@ def _finalize_map_action(action: dict[str, Any] | None) -> dict[str, Any] | None
             action["total_matched_count"] = raw_count
         action["matched_count"] = len(feats)
 
+    intent = str(action.get("intent") or "")
+    enabled = list(action.get("layers_to_enable") or [])
+    if intent not in {"reset_map", "none"} and enabled:
+        explicit_disable = set(action.get("layers_to_disable") or [])
+        auto_disable = [l for l in ALL_THEMATIC_LAYERS if l not in enabled]
+        action["layers_to_disable"] = list(dict.fromkeys([*auto_disable, *explicit_disable]))
+        action.setdefault("reset_thematic_layers", True)
+
+    if not action.get("target_scope_id"):
+        req_codes = list(action.get("requested_municipality_codes") or [])
+        if len(req_codes) == 1:
+            action["target_scope_id"] = req_codes[0]
+        elif len(req_codes) >= 2:
+            action["target_scope_id"] = "03"
+        elif action.get("fly_to") == DEFAULT_STATE_CAM:
+            action["target_scope_id"] = "03"
+
     if "cited_locations" not in action:
         cited: list[dict[str, Any]] = []
         seen: set[str] = set()
         for feat in feats:
             props = feat.get("properties") or {}
-            loc_id = str(props.get("cvegeo_ageb") or props.get("aquifer_code") or props.get("_ai_title") or "")
+            loc_id = str(
+                props.get("cvegeo_ageb")
+                or props.get("facility_id")
+                or props.get("aquifer_code")
+                or props.get("_ai_title")
+                or ""
+            )
             if not loc_id or loc_id in seen:
                 continue
             center = _feature_center(feat)
             if not center:
                 continue
             seen.add(loc_id)
-            title = str(props.get("_ai_title") or (f"AGEB {loc_id}" if props.get("cvegeo_ageb") else loc_id))
-            muni = str(props.get("municipality_name") or "")
+            title = str(
+                props.get("_ai_title")
+                or props.get("facility_name")
+                or (f"AGEB {loc_id}" if props.get("cvegeo_ageb") else loc_id)
+            )
+            muni = str(
+                props.get("municipality_name")
+                or _MUNI_NAMES_BY_CODE.get(str(props.get("municipality_code") or ""), "")
+            )
             detail = str(props.get("_ai_detail") or "")
             cited.append(
                 {
@@ -348,7 +436,7 @@ def _finalize_map_action(action: dict[str, Any] | None) -> dict[str, Any] | None
                     "detail": detail,
                     "lon": center[0],
                     "lat": center[1],
-                    "zoom": 13.8 if props.get("cvegeo_ageb") else 10.6,
+                    "zoom": 13.8 if (props.get("cvegeo_ageb") or props.get("facility_id")) else 10.6,
                 }
             )
             if len(cited) >= 6:
@@ -1157,6 +1245,132 @@ def _resolve_spatial_map_action_raw(
             ],
             "highlight_geojson": _fit_geojson_size(tagged),
             "analysis_context": {"top_solar_agebs": top_items[:8], "combined_top30_mw": round(total_mw, 1)},
+        }
+
+    # 6b. Direct Essential Facility Point Layer (Hospitals, Schools, Primary Clinics)
+    is_comparative_or_15m = any(
+        w in q_low
+        for w in (
+            "15-min", "15 min", "walkable", "caminable", "compara", "compare",
+            "peor", "worst", "deficit", "underserved", "carencia", "rezago", "desierto",
+        )
+    )
+    want_hospitals = ("hospital" in q_low or "hospitales" in q_low) and not is_comparative_or_15m
+    want_schools = any(k in q_low for k in ("school", "schools", "escuela", "escuelas", "universidad", "primaria", "secundaria")) and not is_comparative_or_15m
+    want_clinics = any(k in q_low for k in ("clinic", "clinics", "clinica", "clinicas", "centro de salud")) and not is_comparative_or_15m
+    if want_hospitals or want_schools or want_clinics:
+        svc_feats = load_layer_geojson("services").get("features") or []
+        req_codes = allowed_muni_codes or ((muni_code,) if muni_code else ())
+        if req_codes:
+            svc_feats = [f for f in svc_feats if str((f.get("properties") or {}).get("municipality_code") or "") in req_codes]
+        if want_hospitals:
+            matched = [f for f in svc_feats if (f.get("properties") or {}).get("sector") == "HEALTH_HOSPITAL"]
+            matched.sort(key=lambda f: -float((f.get("properties") or {}).get("hospital_beds") or 0.0))
+            fill, line = [239, 68, 68, 240], [255, 255, 255, 255]
+            intent_id = "hospitals_layer"
+            title_txt = (
+                f"Hospitals in {muni_label or 'Baja California Sur'}"
+                if is_en
+                else f"Hospitales en {muni_label or 'Baja California Sur'}"
+            )
+            legend_lbl = "Official Hospitals (DENUE/SSA)" if is_en else "Hospitales Oficiales (DENUE/SSA)"
+            legend_hex = "#EF4444"
+            ftype = "hospitals"
+        elif want_schools:
+            matched = [f for f in svc_feats if (f.get("properties") or {}).get("sector") == "EDUCATION_SCHOOL"]
+            matched.sort(key=lambda f: -float((f.get("properties") or {}).get("school_pupils") or 0.0))
+            matched = matched[:150]
+            fill, line = [37, 99, 235, 235], [255, 255, 255, 255]
+            intent_id = "schools_layer"
+            title_txt = (
+                f"Schools in {muni_label or 'Baja California Sur'}"
+                if is_en
+                else f"Escuelas en {muni_label or 'Baja California Sur'}"
+            )
+            legend_lbl = "Schools (SEP / DENUE)" if is_en else "Escuelas (SEP / DENUE)"
+            legend_hex = "#2563EB"
+            ftype = "schools"
+        else:
+            matched = [
+                f
+                for f in svc_feats
+                if (f.get("properties") or {}).get("sector") in {"HEALTH_HOSPITAL", "HEALTH_CLINIC_OUTPATIENT"}
+                and (f.get("properties") or {}).get("is_primary_clinic")
+            ]
+            matched.sort(key=lambda f: -float((f.get("properties") or {}).get("consultorios") or 0.0))
+            matched = matched[:150]
+            fill, line = [225, 29, 72, 235], [255, 255, 255, 255]
+            intent_id = "clinics_layer"
+            title_txt = (
+                f"Primary Health Clinics in {muni_label or 'Baja California Sur'}"
+                if is_en
+                else f"Clínicas de Primer Nivel en {muni_label or 'Baja California Sur'}"
+            )
+            legend_lbl = "Primary Health Units (DENUE/SSA)" if is_en else "Unidades Médicas Primarias (DENUE/SSA)"
+            legend_hex = "#E11D48"
+            ftype = "clinics"
+
+        tagged: list[dict[str, Any]] = []
+        by_muni: dict[str, int] = {}
+        top_facilities: list[dict[str, Any]] = []
+        for f in matched:
+            p = f.get("properties") or {}
+            mc = str(p.get("municipality_code") or "")
+            mname = _MUNI_NAMES_BY_CODE.get(mc, mc or "BCS")
+            by_muni[mname] = by_muni.get(mname, 0) + 1
+            beds = int(p.get("hospital_beds") or 0)
+            pupils = int(p.get("school_pupils") or 0)
+            cons = int(p.get("consultorios") or 0)
+            cap_str = (
+                f"{beds} camas" if beds > 0 else (f"{pupils} alumnos" if pupils > 0 else (f"{cons} consultorios" if cons > 0 else p.get("scian_name", "")))
+            )
+            detail_str = " · ".join(x for x in (p.get("localidad_name"), mname, cap_str) if x)
+            tf = _tag_feat(
+                f,
+                fill=fill,
+                line=line,
+                title=str(p.get("facility_name") or ftype.title()),
+                detail=detail_str,
+            )
+            tf["properties"]["municipality_name"] = mname
+            tagged.append(tf)
+            if len(top_facilities) < 15:
+                top_facilities.append(
+                    {
+                        "name": p.get("facility_name"),
+                        "municipality": mname,
+                        "municipality_code": mc,
+                        "locality": p.get("localidad_name"),
+                        "hospital_beds": beds,
+                        "consultorios": cons,
+                        "school_pupils": pupils,
+                        "scian_name": p.get("scian_name"),
+                    }
+                )
+        target_scope = req_codes[0] if len(req_codes) == 1 else "03"
+        cam = DEFAULT_STATE_CAM if target_scope == "03" else (muni_cam or _compute_camera_from_features(tagged, DEFAULT_STATE_CAM))
+        return {
+            "intent": intent_id,
+            "requested_municipality_codes": list(req_codes),
+            "target_scope_id": target_scope,
+            "title": title_txt,
+            "subtitle": (
+                f"{len(tagged)} official facilities · {muni_label or 'All 5 BCS municipalities'}"
+                if is_en
+                else f"{len(tagged)} equipamientos oficiales · {muni_label or '5 municipios de BCS'}"
+            ),
+            "matched_count": len(tagged),
+            "layers_to_enable": ["services"],
+            "active_challenge": "urban_form_15m",
+            "fly_to": cam,
+            "legend": [{"label": legend_lbl, "color": legend_hex}],
+            "highlight_geojson": _fit_geojson_size(tagged),
+            "analysis_context": {
+                "facility_type": ftype,
+                "total_count": len(tagged),
+                "by_municipality": by_muni,
+                "top_facilities": top_facilities,
+            },
         }
 
     # 7. 15-Minute City & Essential Services (X-31 + AI04 immutable muni set + REG10 clinic-specific metrics)

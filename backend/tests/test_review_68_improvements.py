@@ -438,3 +438,46 @@ def test_reg_calculators_ogc_cancel_and_decision_cases() -> None:
     assert reset.status_code == 200
     assert reset.json()["project_assumptions"] == {}
     assert reset.json()["recalculation_required"] is True
+
+
+def test_chat_to_map_hospitals_and_facilities_layer_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BCS2050_USE_VERTEX_STRATEGIST", "false")
+    monkeypatch.setenv("BCS2050_USE_BIGQUERY", "false")
+
+    # Reproduces user flow: active Los Cabos zoom (03008), ask for hospitals in Baja California Sur
+    res = client.post(
+        "/api/twin/chat",
+        json={
+            "query": "show me the hospitals in baja california sur",
+            "scope_id": "03008",
+            "scenario_name": "COMPACT_SUSTAINABLE_2050",
+            "language": "en",
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    ma = body["map_action"]
+    assert ma["intent"] == "hospitals_layer"
+    assert ma["target_scope_id"] == "03"
+    assert ma["matched_count"] == 68
+    assert ma["layers_to_enable"] == ["services"]
+    assert "aquifers" in (ma.get("layers_to_disable") or [])
+    assert "waterNetworkLc" in (ma.get("layers_to_disable") or [])
+    assert float(ma["fly_to"]["zoom"]) < 8.0
+    assert "HOSPITAL" in body["answer_markdown"].upper()
+
+    # Municipal facility query: schools in La Paz
+    schools = client.post(
+        "/api/twin/chat",
+        json={
+            "query": "show me the schools in La Paz",
+            "scope_id": "03008",
+            "scenario_name": "COMPACT_SUSTAINABLE_2050",
+            "language": "en",
+        },
+    )
+    assert schools.status_code == 200
+    sma = schools.json()["map_action"]
+    assert sma["intent"] == "schools_layer"
+    assert sma["target_scope_id"] == "03003"
+    assert sma["matched_count"] > 10

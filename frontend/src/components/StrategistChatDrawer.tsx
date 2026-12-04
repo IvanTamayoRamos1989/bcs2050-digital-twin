@@ -362,6 +362,7 @@ export const StrategistChatDrawer: React.FC<Props> = ({
       isEn ? "Detecting query language & intent…" : "Detectando idioma e intención territorial…",
     );
 
+    let layerAppliedInStream = false;
     try {
       const res = await TwinAPI.streamChat(
         {
@@ -380,7 +381,10 @@ export const StrategistChatDrawer: React.FC<Props> = ({
                 : label,
             ),
           onLayerAction: (ma) => {
-            if (ma) onApplyMapAction?.(ma);
+            if (ma) {
+              layerAppliedInStream = true;
+              onApplyMapAction?.(ma);
+            }
           },
           onDelta: (_chunk, accumulated) => {
             setMessages((prev) => {
@@ -395,12 +399,14 @@ export const StrategistChatDrawer: React.FC<Props> = ({
         },
         ctrl.signal,
       );
-      if (res.map_action && res.map_action.intent !== "none") {
-        onApplyMapAction?.(res.map_action);
-      } else if (res.map_action && res.map_action.intent === "none") {
-        onClearMapHighlight?.();
-      } else if (res.fly_to) {
-        onFlyTo(res.fly_to);
+      if (!layerAppliedInStream) {
+        if (res.map_action && res.map_action.intent !== "none") {
+          onApplyMapAction?.(res.map_action);
+        } else if (res.map_action && res.map_action.intent === "none") {
+          onClearMapHighlight?.();
+        } else if (res.fly_to) {
+          onFlyTo(res.fly_to);
+        }
       }
       setMessages((prev) => {
         const next = [...prev];

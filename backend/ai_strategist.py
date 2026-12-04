@@ -737,8 +737,8 @@ def _prepare_strategist_state(
     mentioned_focuses = _detect_all_geo_focuses(query, scope_id)
     multi_muni = len(mentioned_focuses) >= 2
     focused_codes = {mc for mc, _lbl, _cam in mentioned_focuses}
-    effective_scope = "03" if (multi_muni and scope_id not in focused_codes) else scope_id
-    muni_filter = None if multi_muni else _scope_to_municipality(effective_scope)
+    effective_scope = "03" if (not focused_codes or (multi_muni and scope_id not in focused_codes)) else scope_id
+    muni_filter = None if (multi_muni or effective_scope == "03") else _scope_to_municipality(effective_scope)
     summary = load_summary()
 
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -1249,6 +1249,26 @@ def _build_grounded_fallback_markdown(
             f"{ctitle}\n{chdr}\n{crows}\n\n"
             f"- *{clinic_cmp.get('clinic_inventory_source', '')}* — {clinic_cmp.get('method_limitation', '')}"
         )
+
+    if ctx.get("top_facilities"):
+        tag_of = "[OFFICIAL]" if lang == "en" else "[OFICIAL]"
+        by_m = ctx.get("by_municipality") or {}
+        m_summary = ", ".join(f"{k}: `{v}`" for k, v in by_m.items())
+        flines = "\n".join(
+            f"- **{fac['name']}** ({fac.get('municipality')} · {fac.get('locality') or '-'}) — "
+            + (
+                f"`{fac['hospital_beds']}` camas {tag_of}"
+                if fac.get("hospital_beds")
+                else (f"`{fac['school_pupils']}` alumnos {tag_of}" if fac.get("school_pupils") else f"`{fac.get('consultorios', 0)}` consultorios {tag_of}")
+            )
+            for fac in ctx["top_facilities"][:12]
+        )
+        hdr_f = (
+            f"**Registered Facilities Shown on Map ({int(ctx.get('total_count') or 0)} {tag_of}):**"
+            if lang == "en"
+            else f"**Equipamientos Registrados Activos en el Mapa ({int(ctx.get('total_count') or 0)} {tag_of}):**"
+        )
+        parts.append(f"{hdr_f}\n{m_summary}\n\n{flines}")
 
     if compared_municipalities and len(compared_municipalities) >= 2:
         tag_of = "[OFFICIAL]" if lang == "en" else "[OFICIAL]"

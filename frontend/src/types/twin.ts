@@ -791,6 +791,9 @@ export interface ChatMapAction {
   highlight_geojson?: GeoJSON.FeatureCollection | null;
   clear_highlight?: boolean;
   clear_previous_layers?: boolean;
+  reset_thematic_layers?: boolean;
+  target_scope_id?: string | null;
+  _appliedAt?: number;
   cited_locations?: CitedLocation[];
   scenario_action?: {
     open_scenarios_tab?: boolean;

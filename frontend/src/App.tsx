@@ -1004,20 +1004,26 @@ export const App: React.FC = () => {
       }
 
       if ((action.highlight_geojson?.features && action.highlight_geojson.features.length > 0) || (action.legend && action.legend.length > 0)) {
-        setAiMapHighlight(action);
+        setAiMapHighlight({ ...action, _appliedAt: Date.now() });
       } else {
         setAiMapHighlight(null);
-        showToast(`${language === "en" ? "Map synced" : "Mapa actualizado"} · ${action.title}`);
       }
+      showToast(`${language === "en" ? "Map synced" : "Mapa actualizado"} · ${action.title}`);
       if (action.fly_to) {
         setEngineMode("deck3d");
+        const targetScope =
+          action.target_scope_id ||
+          action.scenario_action?.scope_id ||
+          deriveScopeFromCoords(action.fly_to.lon, action.fly_to.lat, action.fly_to.zoom, scopeId);
         navigateToLocation({
-          cam: action.fly_to,
-          preserveSelection: true,
-          scopeId:
-            action.scenario_action?.scope_id ||
-            deriveScopeFromCoords(action.fly_to.lon, action.fly_to.lat, action.fly_to.zoom, scopeId),
+          cam: { ...action.fly_to },
+          preserveSelection: targetScope === scopeId,
+          scopeId: targetScope,
+          citySlug: "",
         });
+      } else if (action.target_scope_id && action.target_scope_id !== scopeId) {
+        setScopeId(action.target_scope_id);
+        setActiveCitySlug("");
       }
     },
     [clearAiOverlay, clearSelectionState, handleRunOptimize, language, layers, navigateToLocation, scopeId, showToast],

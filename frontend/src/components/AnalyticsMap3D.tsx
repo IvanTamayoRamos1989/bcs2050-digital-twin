@@ -2649,16 +2649,17 @@ export const AnalyticsMap3D: React.FC<Props> = ({
 
     // 17. Aino-Style AI Spatial Chat Highlight Overlay
     if (aiMapHighlight?.highlight_geojson?.features && aiMapHighlight.highlight_geojson.features.length > 0) {
+      const hlNonce = aiMapHighlight._appliedAt ?? 0;
       list.push(
         new GeoJsonLayer({
-          id: `ai-spatial-highlight-${aiMapHighlight.intent}`,
+          id: `ai-spatial-highlight-${aiMapHighlight.intent}-${hlNonce}`,
           data: aiMapHighlight.highlight_geojson,
           stroked: true,
           filled: true,
           pointType: "circle",
-          getPointRadius: 260,
-          pointRadiusMinPixels: 7,
-          pointRadiusMaxPixels: 14,
+          getPointRadius: 280,
+          pointRadiusMinPixels: 8,
+          pointRadiusMaxPixels: 16,
           getFillColor: (f: GeoJSON.Feature) =>
             (f.properties?._ai_color as [number, number, number, number]) || [10, 132, 255, 165],
           getLineColor: (f: GeoJSON.Feature) =>
@@ -2692,6 +2693,33 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           },
         }),
       );
+
+      const pointLabels = aiMapHighlight.highlight_geojson.features
+        .filter((f) => f.geometry?.type === "Point" && Array.isArray((f.geometry as GeoJSON.Point).coordinates))
+        .slice(0, 15)
+        .map((f) => ({
+          position: (f.geometry as GeoJSON.Point).coordinates as [number, number],
+          text: String(f.properties?._ai_title || f.properties?.facility_name || "").slice(0, 28),
+        }))
+        .filter((d) => Boolean(d.text));
+      if (pointLabels.length > 0) {
+        list.push(
+          new TextLayer({
+            id: `ai-spatial-highlight-labels-${aiMapHighlight.intent}-${hlNonce}`,
+            data: pointLabels,
+            getPosition: (d: { position: [number, number] }) => d.position,
+            getText: (d: { text: string }) => d.text,
+            getSize: 11,
+            getColor: theme === "dark" ? [255, 255, 255, 240] : [20, 20, 24, 240],
+            outlineWidth: 3,
+            outlineColor: theme === "dark" ? [10, 12, 16, 230] : [255, 255, 255, 235],
+            fontFamily: "-apple-system, BlinkMacSystemFont, sans-serif",
+            fontWeight: 600,
+            getPixelOffset: [0, -14],
+            pickable: false,
+          }),
+        );
+      }
     }
 
     // 17b. Priority Action Target Highlight + Clinic/Transit Lines (X-04) & Active Selection Halo (X-13)
