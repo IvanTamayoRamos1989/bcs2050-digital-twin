@@ -1,0 +1,38 @@
+zona_uso_normalizado,categoria,vivienda,comercio,turismo,equipamiento,nota
+proteccion ecologica de aprovechamiento,restrictiva,0,0,0,0,PDUCP: zona restrictiva en gold v02
+proteccion ecologica de conservacion,restrictiva,0,0,0,0,PDUCP
+politica conservacion natural,restrictiva,0,0,0,0,PSDU/PPDU
+politica conservacion recarga,restrictiva,0,0,0,0,PSDU/PPDU
+area natural protegida,restrictiva,0,0,0,0,PDUCP
+zona de bienes nacionales,restrictiva,0,0,0,0,ZOFEMAT
+vialidades,vialidad,0,0,0,0,no aplica
+agricola,agropecuario,0,0,0,0,fuera de los 5 tipos
+politica aprovechamiento agropecuario,agropecuario,0,0,0,0,fuera de los 5 tipos
+turistico,desarrollable,0,1,1,0,
+corredor turistico,desarrollable,0,1,1,0,
+desarrollo turistico integral,desarrollable,1,1,1,0,
+dti,desarrollable,1,1,1,0,DTI = Desarrollo Turistico Integral
+residencial turistico,desarrollable,1,0,1,0,
+vivienda residencial turistico,desarrollable,1,0,1,0,
+turistico media densidad,desarrollable,0,1,1,0,
+turismo media densidad,desarrollable,0,1,1,0,
+ecoturistico,desarrollable,0,0,1,0,
+baja densidad con potencial ecoturistico,desarrollable,1,0,1,0,
+zona de interes paisajistico,desarrollable,0,0,1,0,DECISION ABIERTA (Ivan): si se declara restrictiva pasa a categoria restrictiva
+politica aprovechamiento paisajistico,desarrollable,0,0,1,0,DECISION ABIERTA (Ivan)
+vivienda campestre rustica,desarrollable,1,0,0,0,
+vivienda unifamiliar,desarrollable,1,0,0,1,
+vivienda interes medio,desarrollable,1,0,0,1,
+vivienda nivel medio,desarrollable,1,0,0,1,
+vivienda nivel alto,desarrollable,1,0,0,1,
+vivienda plurifamiliar,desarrollable,1,0,0,1,
+vivienda unifamiliar/plurifamiliar,desarrollable,1,0,0,1,
+corredor urbano,desarrollable,1,1,0,1,
+corredor urbano comercial-servicios media densidad,desarrollable,1,1,0,1,
+corredor urbano habitacional-comercial media densidad,desarrollable,1,1,0,1,
+centro urbano media densidad,desarrollable,1,1,0,1,
+reserva territorial urbana,desarrollable,1,1,0,1,
+equipamiento,desarrollable,0,0,0,1,
+parques y zonas deportivas,desarrollable,0,0,0,1,
+industria,desarrollable,0,1,0,0,sin tipo industria; se trata como comercio y servicios
+industrial logistico,desarrollable,0,1,0,0,sin tipo industria; se trata como comercio y servicios

@@ -1,18 +1,43 @@
-﻿version: "0.1-provisional"
-autor: "BCS2050 · provisional PDU + criterio tecnico"
+version: "0.1-provisional"
+autor: "BCS2050 · provisional PDU + criterio técnico"
 reemplazable_por: "framework Foster + Partners"
-unidad: predio
-normalizacion: percentil_municipal
+unidad: h3_r9            # el framework prevé predio; v0.1 corre sobre la malla H3 r9 v03 (decisión 2026-12-03)
+malla: "bcs2050.twin_lapaz.gold_geo__03_003__planeacion__malla_h3_r9__twin__20261201__v03"
+normalizacion: percentil_municipal   # PERCENT_RANK sobre las celdas candidatas del municipio
 umbral_recomendacion: 0.40
 completitud_minima: 0.70
-montecarlo: {corridas: 1000, dirichlet_concentracion: 50, multivalor: [min, max]}
+montecarlo:
+  corridas: 1000
+  dirichlet_concentracion: 50
+  semilla: "bcs2050-lapaz-v0.1"
+  multivalor: []          # la malla v03 solo trae la zona dominante; min/max de zonas multivalor queda para v0.2
+radios_m:
+  equipamiento: 1200      # ~15 min a pie, euclidiano (proxy)
+  unidades_economicas: 500
+  alojamiento_721: 1000
+  poblacion: 1000
+topes_m:                  # distancia asignada cuando no hay elemento dentro del tope
+  tanque: 5000
+  vial: 2000
+  playa: 10000
+  costa: 2000
+  cauce: 1000
+  sensible: 5000
 filtros:
   F1_norma: {tabla: framework/compatibilidad_zona_tipo.csv}
-  F2_areas_protegidas: {capas: [anp_zonificacion_restrictiva, uga_proteccion], resultado: conservacion}
-  F3_ecosistemas: {capas: [manglares, humedales, ramsar], resultado: conservacion}
-  F4_consolidado: {regla: "remanente_est_m2 <= 0 and not baldio"}
+  F2_areas_protegidas: {anp_zonificacion: "nombre_zn empieza con ZONA NUCLEO", uga: "clasificac termina en _PT", resultado: conservacion}
+  F3_ecosistemas: {capas: [manglares_semarnat_2020, humedales_semarnat_2020, ramsar_conagua_20261124], resultado: conservacion}
+  F4_consolidado: {regla: "n_predios > 0 and remanente_predial_m2 <= 0 and n_baldios = 0"}
 pesos:
   vivienda:     {C1: 0.25, C2: 0.20, C3: 0.20, C4: 0.05, C5: 0.10, C6: 0.15, C7: 0.05}
   comercio:     {C1: 0.20, C2: 0.10, C3: 0.25, C4: 0.20, C5: 0.10, C6: 0.10, C7: 0.05}
   turismo:      {C1: 0.20, C2: 0.15, C3: 0.10, C4: 0.15, C5: 0.00, C6: 0.20, C7: 0.20}
   equipamiento: {C1: 0.15, C2: 0.10, C3: 0.20, C4: 0.05, C5: 0.30, C6: 0.15, C7: 0.05}
+estado_criterios:
+  C1: "completo (predial donde hay catastro; normativo = potencial CUS - construido donde no)"
+  C2: "parcial: tandeo solo en la red urbana; fuera de ella solo distancia a tanque INEGI"
+  C3: "proxy: distancias euclidianas, sin red peatonal (cityseer/r5py en v0.2)"
+  C4: "completo para DENUE; turismo usa SCIAN 721 + distancia a playa OSM"
+  C5: "completo (manzanas INEGI 2020); equipamiento usa déficit = población alta y poco equipamiento"
+  C6: "parcial: costa y cauces; faltan cota (DEM) y acumulación de escurrimiento"
+  C7: "completo con capas del lake"
