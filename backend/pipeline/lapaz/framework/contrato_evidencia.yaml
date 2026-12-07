@@ -1,0 +1,71 @@
+# Contrato de evidencia del piloto La Paz (paquete 2.2).
+# Vocabulario identico al de backend/evidence_contract.py del gemelo de Ivan, para que los dos gemelos hablen igual.
+# Cada capa vigente del catalogo del piloto debe tener una entrada: [origen, tipo_valor, papel_legal, estado_revision, nota].
+# Cambiar una clasificacion = editar aqui, hacer commit y correr gobierno/contrato_evidencia.py
+# (agrega una fila nueva con fecha y commit; nunca borra la anterior).
+vocabulario:
+  origen: [OFFICIAL_AGENCY, INSTITUTIONAL, COMMUNITY_REFERENCE, USER_SUPPLIED]
+  tipo_valor: [MEASUREMENT, SURVEY_ESTIMATE, ADMINISTRATIVE_RECORD, MODEL_ESTIMATE, SCENARIO_ASSUMPTION]
+  papel_legal: [STATUTORY_INSTRUMENT, STATISTICAL_GEOGRAPHY, INVENTORY, ADVISORY_ANALYSIS, SYNTHETIC_ASSUMPTION]
+  estado_revision: [UNREVIEWED, CHECKED, INDEPENDENTLY_VALIDATED, INSTITUTIONALLY_ISSUED]
+
+capas:
+  # --- Norma y ordenamiento
+  03-003_ordenamiento_normas-uso-suelo-apsdu_implan-lp_2024:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, STATUTORY_INSTRUMENT, INSTITUTIONALLY_ISSUED,
+     "Normas de tres programas subregionales (Los Barriles, Todos Santos, Los Planes); no aplican a la ciudad"]
+  03-003_ordenamiento_compatibilidad-giros-apsdu_implan-lp_2024:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, STATUTORY_INSTRUMENT, INSTITUTIONALLY_ISSUED, "Misma nota que normas APSDU"]
+  03-003_ordenamiento_condicionantes-compatibilidad-apsdu_implan-lp_2024:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, STATUTORY_INSTRUMENT, INSTITUTIONALLY_ISSUED, "Misma nota que normas APSDU"]
+  03-003_ordenamiento_ordenamiento-ecologico-uga_gob-bcs_20261027:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, STATUTORY_INSTRUMENT, INSTITUTIONALLY_ISSUED, "UGA del POERBCS 2026 (56 UGA, 69 poligonos)"]
+  03_ordenamiento_criterios-regulacion-poerbcs_gob-bcs_20260121:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, STATUTORY_INSTRUMENT, UNREVIEWED,
+     "Texto oficial extraido automaticamente del PDF; 447 de 450 criterios con texto"]
+  03_ordenamiento_uga-criterios-poerbcs_gob-bcs_20260121:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, STATUTORY_INSTRUMENT, UNREVIEWED,
+     "Extraccion automatica; 7 UGA de La Paz sin criterios especificos legibles"]
+  03_ordenamiento_instrumentos-planeacion-catalogo_twin_20261207:
+    [INSTITUTIONAL, ADMINISTRATIVE_RECORD, ADVISORY_ANALYSIS, UNREVIEWED, "Catalogo armado por el gemelo de Ivan; fechas BOGE sin verificar"]
+  # --- Agua
+  03-003_agua_tandeo-colonias_sapa-lapaz_20261207:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, INVENTORY, INSTITUTIONALLY_ISSUED, "Tomado directo del sistema de SAPA La Paz"]
+  03-003_agua_tandeo_lapaz-visor_20261030:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, INVENTORY, CHECKED, "Coincide con la fuente de SAPA (281 colonias, misma geometria)"]
+  03-003_agua_acuiferos_conagua_20231109:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, STATUTORY_INSTRUMENT, INSTITUTIONALLY_ISSUED, "Disponibilidad publicada en el DOF 2023"]
+  03-003_agua_lluvia-idf_twin_20261207:
+    [INSTITUTIONAL, MODEL_ESTIMATE, ADVISORY_ANALYSIS, UNREVIEWED, "Estimacion satelital (CHIRPS + IMERG); subestima extremos; calibrar con SCT/SMN"]
+  # --- Movilidad
+  03-003_movilidad_red-vial_inegi_2025: [OFFICIAL_AGENCY, MEASUREMENT, INVENTORY, INSTITUTIONALLY_ISSUED, "Red Nacional de Caminos INEGI"]
+  03-003_movilidad_red-vial-andadores_inegi_20261108: [OFFICIAL_AGENCY, MEASUREMENT, INVENTORY, INSTITUTIONALLY_ISSUED, "INEGI"]
+  03-003_movilidad_red-vial-velocidad-referencia_inegi_20261108: [OFFICIAL_AGENCY, MEASUREMENT, INVENTORY, INSTITUTIONALLY_ISSUED, "INEGI"]
+  # --- Cartografia y catastro
+  03-003_cartografia_edificios_overture_20261118:
+    [COMMUNITY_REFERENCE, MODEL_ESTIMATE, INVENTORY, CHECKED, "Huellas OSM y aprendizaje automatico; alturas estimadas por Google"]
+  03-003_cartografia_altura-edificios_google-ob-temporal_2023:
+    [INSTITUTIONAL, MODEL_ESTIMATE, INVENTORY, UNREVIEWED, "Alturas estimadas por satelite (Google Research)"]
+  03-003_catastro_predios-depurados_twin_20261201:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, INVENTORY, CHECKED,
+     "Catastro del visor municipal sin poligonos repetidos ni traslapes; no oficial hasta entrega de IMPLAN"]
+  03-003_catastro_predios-construccion_twin_20261201:
+    [OFFICIAL_AGENCY, ADMINISTRATIVE_RECORD, INVENTORY, CHECKED, "Superficie construida declarada en el catastro del visor"]
+  # --- Poblacion
+  03_poblacion_tabulados-1-grupo-quinq-03-bs_conapo_20261126:
+    [OFFICIAL_AGENCY, MODEL_ESTIMATE, STATISTICAL_GEOGRAPHY, INSTITUTIONALLY_ISSUED, "Proyeccion oficial CONAPO"]
+  03_poblacion_tabulados-3-indicadores-dem-03-bs_conapo_20261126:
+    [OFFICIAL_AGENCY, MODEL_ESTIMATE, STATISTICAL_GEOGRAPHY, INSTITUTIONALLY_ISSUED, "Proyeccion oficial CONAPO"]
+  03_poblacion_tabulados-1990-2020-inegi-poblacion-muni_inegi_1990:
+    [OFFICIAL_AGENCY, MEASUREMENT, STATISTICAL_GEOGRAPHY, INSTITUTIONALLY_ISSUED, "Censos INEGI"]
+  03_poblacion_tabulados-conjunto-de-datos-iter-03csv20_inegi_20261126:
+    [OFFICIAL_AGENCY, MEASUREMENT, STATISTICAL_GEOGRAPHY, INSTITUTIONALLY_ISSUED, "Censo 2020, ITER por localidad"]
+  # --- Motor de planeacion (resultados del gemelo)
+  03-003_planeacion_malla-h3-r9_twin_20261201:
+    [INSTITUTIONAL, MODEL_ESTIMATE, ADVISORY_ANALYSIS, CHECKED, "Agregacion por hexagono de capas oficiales y abiertas"]
+  03-003_planeacion_indicadores-h3r9_twin_20261203:
+    [INSTITUTIONAL, MODEL_ESTIMATE, ADVISORY_ANALYSIS, UNREVIEWED, "Motor 0.1 con framework provisional"]
+  03-003_planeacion_recomendacion-h3r9_twin_20261203:
+    [INSTITUTIONAL, MODEL_ESTIMATE, ADVISORY_ANALYSIS, UNREVIEWED, "Recomendacion del motor 0.1; no es dictamen ni sustituye al PDU"]
+  03-003_planeacion_contribuciones-h3r9_twin_20261203:
+    [INSTITUTIONAL, MODEL_ESTIMATE, ADVISORY_ANALYSIS, UNREVIEWED, "Explicacion por criterio de la recomendacion"]
