@@ -1,0 +1,12 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 125
+target-version = "py312"
+extend-exclude = [".venv", "descargas", "trabajo"]
+
+[tool.ruff.lint]
+# Solo errores que rompen codigo: sintaxis, nombres no definidos, comparaciones invalidas.
+select = ["E9", "F63", "F7", "F82"]

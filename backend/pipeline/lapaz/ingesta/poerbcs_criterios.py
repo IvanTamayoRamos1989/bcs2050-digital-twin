@@ -18,7 +18,11 @@ Uso: python poerbcs_criterios.py <commit_git> <carpeta_corrida>
 """
 import sys, os, re, json, hashlib, datetime, collections
 import pandas as pd
+from pathlib import Path
 from google.cloud import bigquery, storage
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from comun.normativo import RX_COD, clave_norm, claves_en, expandir  # noqa: E402,F401
 
 COMMIT, RUN_DIR = sys.argv[1], sys.argv[2]
 os.makedirs(RUN_DIR, exist_ok=True)
@@ -30,9 +34,6 @@ URI_PDF = (f"gs://bcs2050-lake-bronze/origen=F07/entrega=2026-11-24/sha256={SHA_
 PAG_FICHAS, PAG_CATALOGO = (40, 337), (338, 465)   # indices 0-based [ini, fin)
 LID_CAT = "03_ordenamiento_criterios-regulacion-poerbcs_gob-bcs_20260121"
 LID_UGA = "03_ordenamiento_uga-criterios-poerbcs_gob-bcs_20260121"
-PREFIJOS = ("CRE-G|CG-CC|CGR_|MinNM|MinM|TuSD|TuSF|AHu|AHr|CoMH|CoZC|CoRe|AgIn|AgrE|GanEx|GanInt|FnM|FM|ACU|PES_?|"
-            "ENps|ENeo|Enps-eo|RAM|ANP|ADVC|If|Mn|MN|Co")
-RX_COD = re.compile(rf"(?<![A-Za-z])({PREFIJOS})\s?(\d{{1,3}})(?!\d)")
 RX_HDR = re.compile(r"^\s*(\d{2})\s+(.+?)\s*\((BCS\s?\d{2}\s?[A-Z]{2})\)\s*$", re.M)
 
 bq = bigquery.Client(project=PROY)
@@ -55,30 +56,6 @@ def sha256_archivo(p):
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)
     return h.hexdigest()
-
-
-def clave_norm(pref, num):
-    pref = pref.replace(" ", "").rstrip("_-")
-    pref = {"MN": "Mn", "PES": "PES"}.get(pref, pref)
-    return f"{pref}{int(num):02d}"
-
-
-def claves_en(texto):
-    return [clave_norm(m.group(1), m.group(2)) for m in RX_COD.finditer(texto or "")]
-
-
-def expandir(s):
-    """'TuSF 01, 02, 03 PES_ 01, 02' -> TuSF01, TuSF02, TuSF03, PES01, PES02 (solo prefijos conocidos)."""
-    out, pre = [], None
-    for t in re.findall(r"[A-Za-z][A-Za-z_\-]*\d*|\d+", (s or "").replace("\n", " ")):
-        m = re.match(r"^([A-Za-z][A-Za-z_\-]*?)(\d+)$", t)
-        if m and re.fullmatch(PREFIJOS, m.group(1).rstrip("_-") or "x"):
-            pre = m.group(1); out.append(clave_norm(pre, m.group(2))); continue
-        if t.isdigit():
-            if pre: out.append(clave_norm(pre, t))
-            continue
-        pre = t if re.fullmatch(PREFIJOS, t.rstrip("_-")) else None
-    return out
 
 
 # ------------------------------------------------------------------ 0. guardas y PDF
