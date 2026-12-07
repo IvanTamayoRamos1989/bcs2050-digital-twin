@@ -1,0 +1,4 @@
+# Lo minimo para pruebas y CI (sin GCP ni librerias geograficas pesadas)
+pyyaml>=6
+pytest>=8
+ruff>=0.6

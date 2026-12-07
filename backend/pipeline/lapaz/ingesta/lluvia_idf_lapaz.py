@@ -14,9 +14,13 @@ Calibrar contra las isoyetas SCT y la estacion SMN 3074 (La Paz) antes de usar e
 Publica en el piloto (silver): 03-003_agua_lluvia-idf_twin_<fecha> v01 y los maximos anuales como anexo.
 Uso: python lluvia_idf_lapaz.py <commit_git> <carpeta_corrida>
 """
-import sys, os, json, math, hashlib, datetime, statistics
+import sys, os, json, hashlib, datetime, statistics
 import pandas as pd
+from pathlib import Path
 from google.cloud import bigquery, storage
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from comun.lluvia import p60_desde_i30, tabla_idf  # noqa: E402
 
 COMMIT, RUN_DIR = sys.argv[1], sys.argv[2]
 os.makedirs(RUN_DIR, exist_ok=True)
@@ -26,8 +30,6 @@ HOY_S = datetime.date.today().strftime("%Y%m%d")
 LID = f"03-003_agua_lluvia-idf_twin_{HOY_S}"
 PUNTO = (-110.3105, 24.1426)   # centro de La Paz (lon, lat)
 RADIO_M = 3000
-T_RET = (2, 5, 10, 25, 50, 100)
-DUR_MIN = (5, 10, 15, 30, 60, 120, 180, 360, 720, 1440)
 FACTOR_24H = 1.13
 
 bq = bigquery.Client(project=PROY)
@@ -70,28 +72,11 @@ i30 = maximos("NASA/GPM_L3/IMERG_V07", "precipitation", 2001, 2025, 11132, 1.0) 
 if len(p24) < 25 or len(i30) < 15:
     sys.exit(f"ALTO: serie corta (CHIRPS {len(p24)} anos, IMERG {len(i30)} anos).")
 
-bell = lambda t: 0.54 * t ** 0.25 - 0.50
-p60_obs = {y: (v * 0.5) / bell(30) for y, v in i30.items()}
+p60_obs = {y: p60_desde_i30(v) for y, v in i30.items()}
 ratios = [p60_obs[y] / p24[y] for y in p60_obs if y in p24 and p24[y] > 5]
 R = statistics.median(ratios)
-
 m, s = statistics.mean(p24.values()), statistics.stdev(p24.values())
-kt = lambda T: -(math.sqrt(6) / math.pi) * (0.5772 + math.log(math.log(T / (T - 1))))
-filas = []
-for T in T_RET:
-    P24 = m + kt(T) * s
-    P60 = R * P24
-    P120 = bell(120) * P60
-    for d in DUR_MIN:
-        if d <= 120:
-            Pd = bell(d) * P60
-        elif d < 1440:
-            Pd = math.exp(math.log(P120) + (math.log(P24) - math.log(P120)) *
-                          (math.log(d) - math.log(120)) / (math.log(1440) - math.log(120)))
-        else:
-            Pd = P24
-        filas.append(dict(periodo_retorno_anios=T, duracion_min=d, lluvia_mm=round(Pd, 2),
-                          intensidad_mm_h=round(Pd / (d / 60), 2)))
+filas = tabla_idf(list(p24.values()), R)
 idf = pd.DataFrame(filas)
 idf["metodo"] = "CHIRPS P24 Gumbel x1.13 + IMERG R(1h/24h) + Bell; 3-12 h log-log"
 idf["r_1h_24h"] = round(R, 3)
