@@ -56,14 +56,13 @@ P = bigquery.ScalarQueryParameter
 for f in filas:
     q(f"""INSERT INTO `{DS}.gov_evidencia` (layer_id, version, origen, tipo_valor, papel_legal, estado_revision, nota,
               script, commit_git, asignado_en)
+          WITH ult AS (SELECT * FROM `{DS}.gov_evidencia` WHERE layer_id = @l
+                       QUALIFY ROW_NUMBER() OVER (PARTITION BY version ORDER BY asignado_en DESC) = 1)
           SELECT c.layer_id, c.version, @o, @t, @p, @e, @n, @s, @c, CURRENT_TIMESTAMP()
-          FROM `{DS}.gov_layer_catalog` c
+          FROM `{DS}.gov_layer_catalog` c LEFT JOIN ult u ON u.version = c.version
           WHERE c.layer_id = @l AND c.estado = 'vigente'
-            AND NOT EXISTS (
-              SELECT 1 FROM (SELECT * FROM `{DS}.gov_evidencia` WHERE layer_id = @l AND version = c.version
-                             QUALIFY ROW_NUMBER() OVER (ORDER BY asignado_en DESC) = 1) u
-              WHERE u.origen = @o AND u.tipo_valor = @t AND u.papel_legal = @p AND u.estado_revision = @e
-                AND IFNULL(u.nota, '') = IFNULL(@n, ''))""",
+            AND (u.layer_id IS NULL OR NOT (u.origen = @o AND u.tipo_valor = @t AND u.papel_legal = @p
+                 AND u.estado_revision = @e AND IFNULL(u.nota, '') = IFNULL(@n, '')))""",
           [P("l", "STRING", f["layer_id"]), P("o", "STRING", f["origen"]), P("t", "STRING", f["tipo_valor"]),
            P("p", "STRING", f["papel_legal"]), P("e", "STRING", f["estado_revision"]), P("n", "STRING", f["nota"]),
            P("s", "STRING", SCRIPT), P("c", "STRING", COMMIT)])
