@@ -14,11 +14,11 @@ window.Contexto = (function () {
   const CLASE_REV = { UNREVIEWED: "sinrev", CHECKED: "rev", INDEPENDENTLY_VALIDATED: "rev", INSTITUTIONALLY_ISSUED: "ofi" };
   const CAPAS = [
     { id: "tandeo", nombre: "Tandeo SAPA La Paz", archivo: "contexto_tandeo.geojson", lid: "03-003_agua_tandeo-colonias_sapa-lapaz_20261207",
-      desc: "Colonias por días de servicio de agua al mes" },
+      desc: "Días de servicio al mes: rojo pocos · naranja ~8 · amarillo ~15 · azul diario · gris sin red" },
     { id: "uga", nombre: "POERBCS 2026 · UGA", archivo: "contexto_uga.geojson", lid: "03-003_ordenamiento_ordenamiento-ecologico-uga_gob-bcs_20261027",
-      desc: "Unidades de gestión ambiental por política" },
+      desc: "Verde oscuro protección · verde preservación · beige aprovechamiento sustentable" },
     { id: "acuiferos", nombre: "Acuíferos (DOF 2023)", archivo: "contexto_acuiferos.geojson", lid: "03-003_agua_acuiferos_conagua_20231109",
-      desc: "Disponibilidad media anual de agua subterránea" },
+      desc: "Rojo: acuífero en déficit · azul: con disponibilidad" },
     { id: "red", nombre: "Red vial INEGI 2025", archivo: "contexto_red_vial.pmtiles", lid: "03-003_movilidad_red-vial_inegi_2025",
       desc: "Calles y caminos (base de la accesibilidad v0.2)" },
   ];
@@ -89,7 +89,8 @@ window.Contexto = (function () {
     return `<h4>UGA ${p.nombre_uga}</h4><div>Política: <b>${p.politica}</b></div>
       <div class="nota">${p.n_gen} criterios generales · ${p.n_esp} específicos</div>
       ${lista ? `<ul class="crit">${lista}</ul>${esp.length > 12 ? `<div class="nota">… y ${esp.length - 12} más</div>` : ""}` : '<div class="nota">Criterios específicos pendientes de revisión manual.</div>'}
-      <div>${fichaEv(CAPAS[1].lid)}</div>`;
+      <div class="nota">Zonificación:</div><div>${fichaEv(CAPAS[1].lid)}</div>
+      <div class="nota">Criterios (extracción automática del decreto):</div><div>${fichaEv("03_ordenamiento_uga-criterios-poerbcs_gob-bcs_20260121")}</div>`;
   }
 
   // Devuelve true si el clic cayó en una capa de contexto visible (y abre su ficha).
