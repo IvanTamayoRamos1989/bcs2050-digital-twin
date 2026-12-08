@@ -17,6 +17,7 @@
     <label><input type="checkbox" id="t-sinzona"> Celdas sin zonificación</label>
   </div>
 </header>
+<div id="aviso">Análisis orientativo del motor 0.1 con framework provisional. <b>No es dictamen ni sustituye al PDU</b>; la zonificación del visor municipal es interina hasta la entrega oficial de IMPLAN.</div>
 <main>
   <div id="mapa"></div>
   <div id="leyenda"></div>
@@ -27,6 +28,8 @@
       <button data-tab="reglas">Reglas F1</button>
       <button data-tab="resultados">Resultados</button>
       <button data-tab="guardados">Guardados</button>
+      <button data-tab="capas">Capas</button>
+      <button data-tab="fuentes">Fuentes</button>
     </nav>
 
     <section id="tab-escenario" class="tab activo">
@@ -83,6 +86,14 @@
         <label class="sec boton">Importar JSON<input type="file" id="f-import" accept=".json" hidden></label>
       </div>
     </section>
+    <section id="tab-capas" class="tab">
+      <p class="nota">Datos integrados en el Paso 1 (7-dic). Toca una colonia, UGA o acuífero para ver su ficha.</p>
+      <div id="capas"></div>
+    </section>
+
+    <section id="tab-fuentes" class="tab">
+      <div id="fuentes"></div>
+    </section>
   </aside>
 </main>
 <div id="toast"></div>
@@ -90,6 +101,7 @@
 <script src="https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/h3-js@4.1.0/dist/h3-js.umd.js"></script>
 <script src="motor.js"></script>
+<script src="contexto.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
