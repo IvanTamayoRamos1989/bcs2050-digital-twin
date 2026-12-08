@@ -158,7 +158,8 @@
   function copiar(txt) { navigator.clipboard.writeText(txt).then(() => toast("Enlace copiado"), () => prompt("Copia el enlace:", txt)); }
 
   // ------------------------------------------------------------------ mapa
-  function popup(e) {
+  async function popup(e) {
+    if (window.Contexto && await Contexto.atiende(e)) return; // una capa de contexto visible tiene prioridad
     const i = e.features[0].id, c = celdas[i], r = resEsc[i], b = resBase[i];
     const tipos = (r.tipos || []).map((t) => `<tr><td>${NOMBRE_T[t.tipo]}</td><td class="n">${fmt(t.s)}</td><td><span class="barra" style="width:${Math.round(t.s * 80)}px"></span></td></tr>`).join("");
     const ap = (r.aportes || []).slice(0, 3).map((a) => `${NOMBRE_C[a.criterio]} ${fmt(a.aporte)}`).join(" · ");
@@ -217,6 +218,7 @@
     map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
     map.on("load", () => {
       capas(); leyenda(); recalcular();
+      if (window.Contexto) Contexto.iniciar(map);
       $("#cargando").style.display = "none";
     });
 

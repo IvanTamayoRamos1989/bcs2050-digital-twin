@@ -5,7 +5,7 @@ header { height:52px; display:flex; align-items:center; justify-content:space-be
 .marca strong { font-size:16px; margin-right:12px; }
 .marca span { color:#a9bcc0; font-size:12px; }
 .controles label { margin-left:16px; font-size:13px; cursor:pointer; }
-main { position:relative; height:calc(100% - 52px); display:flex; }
+main { position:relative; height:calc(100% - 52px - 26px); display:flex; }
 #mapa { flex:1; }
 aside { width:400px; background:var(--panel); border-left:1px solid var(--linea); display:flex; flex-direction:column; }
 nav { display:flex; border-bottom:1px solid var(--linea); }
@@ -45,3 +45,16 @@ td.n { text-align:right; font-variant-numeric:tabular-nums; }
 .maplibregl-popup-content { font-size:12px; max-width:300px; }
 .maplibregl-popup-content h4 { margin:0 0 4px; font-size:13px; }
 .barra { height:6px; background:var(--acento); border-radius:3px; display:inline-block; vertical-align:middle; }
+
+#aviso { height:26px; line-height:26px; padding:0 16px; background:#fff4d6; color:#6b4e00; font-size:12px; border-bottom:1px solid #ecd9a0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+nav { flex-wrap:wrap; }
+nav button { flex:1 1 30%; }
+.capa, .fuente { padding:8px 0; border-bottom:1px solid #eee; }
+.ev { display:inline-block; font-size:11px; padding:1px 6px; margin:3px 4px 0 0; border-radius:9px; background:#eef1f3; color:#34454c; }
+.ev.legal { background:#e3f0e6; color:#1f5e33; font-weight:600; }
+.ev.orientativo { background:#e8eefb; color:#284a8a; }
+.ev.sinrev { background:#fdecea; color:#9b2c22; }
+.ev.rev { background:#eef6e8; color:#3d6b22; }
+.ev.ofi { background:#e6f1ef; color:#1d5c55; }
+ul.crit { margin:4px 0; padding-left:16px; max-height:180px; overflow:auto; }
+ul.crit li { margin-bottom:3px; }
