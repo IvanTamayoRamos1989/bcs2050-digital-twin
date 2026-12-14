@@ -154,7 +154,21 @@ def test_ogc_sensorthings_v11_endpoints_and_expand() -> None:
 
 
 def test_ogc_sensorthings_pilot_webhook_ingest_and_token_auth(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 1. Open sandbox ingest for Pilot A, B, C
+    # 1. Fail-closed when BCS2050_SENSOR_INGEST_TOKENS is unset
+    unconfigured = client.post(
+        "/FROST-Server/v1.1/Observations",
+        json={"Datastream": {"@iot.id": "ds-pilot-a-oomsapas-tank-level"}, "result": 74.5},
+    )
+    assert unconfigured.status_code == 401
+
+    # 2. Strict token authentication when BCS2050_SENSOR_INGEST_TOKENS is configured
+    monkeypatch.setenv("BCS2050_SENSOR_INGEST_TOKENS", "sensor-secret-abc")
+    unauth = client.post(
+        "/FROST-Server/v1.1/Observations",
+        json={"Datastream": {"@iot.id": "ds-pilot-a-oomsapas-tank-level"}, "result": 75.0},
+    )
+    assert unauth.status_code == 401
+
     for ds_id, val in [
         ("ds-pilot-a-oomsapas-tank-level", 74.5),
         ("ds-pilot-b-arroyo-stage", 1.35),
@@ -162,6 +176,7 @@ def test_ogc_sensorthings_pilot_webhook_ingest_and_token_auth(monkeypatch: pytes
     ]:
         r = client.post(
             "/FROST-Server/v1.1/Observations",
+            headers={"Authorization": "Bearer sensor-secret-abc"},
             json={
                 "Datastream": {"@iot.id": ds_id},
                 "phenomenonTime": "2026-11-24T12:10:00Z",
@@ -176,14 +191,6 @@ def test_ogc_sensorthings_pilot_webhook_ingest_and_token_auth(monkeypatch: pytes
 
     obs_a = client.get("/FROST-Server/v1.1/Datastreams('ds-pilot-a-oomsapas-tank-level')/Observations").json()
     assert obs_a["value"][0]["result"] == 74.5
-
-    # 2. Strict token authentication when BCS2050_SENSOR_INGEST_TOKENS is configured
-    monkeypatch.setenv("BCS2050_SENSOR_INGEST_TOKENS", "sensor-secret-abc")
-    unauth = client.post(
-        "/FROST-Server/v1.1/Observations",
-        json={"Datastream": {"@iot.id": "ds-pilot-a-oomsapas-tank-level"}, "result": 75.0},
-    )
-    assert unauth.status_code == 401
 
     auth_ok = client.post(
         "/FROST-Server/v1.1/Observations",

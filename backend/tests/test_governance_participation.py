@@ -162,3 +162,17 @@ def test_citizen_participation_validation_pii_redaction_and_moderation(monkeypat
     finally:
         RATE_LIMITER.reset()
         reset_local_participation_store()
+
+
+def test_fail_closed_moderation_and_cases_backup_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    RATE_LIMITER.reset()
+    try:
+        monkeypatch.delenv("BCS2050_PLANNER_API_TOKENS", raising=False)
+        monkeypatch.setenv("BCS2050_REQUIRE_AUTH_FOR_EXPORTS", "false")
+
+        assert client.get("/api/twin/participation", params={"include_pending": "true"}).status_code == 401
+        assert client.post("/api/twin/participation/pin-1/moderate", json={"action": "approve"}).status_code == 401
+        assert client.get("/api/twin/cases/backup").status_code == 403
+        assert client.post("/api/twin/cases/restore", json={"snapshot": {}}).status_code == 403
+    finally:
+        RATE_LIMITER.reset()

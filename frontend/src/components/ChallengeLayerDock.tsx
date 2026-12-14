@@ -25,6 +25,7 @@ import type {
   ViewMode,
 } from "../types/twin";
 import { METRIC_CATALOG, getMetricGradientCss } from "../utils/colorScales";
+import { STAGE1_PILLARS } from "../data/stage1Framework";
 import { fmtNumber } from "../utils/formatters";
 import { IosSwitch } from "./IosSwitch";
 
@@ -378,6 +379,8 @@ export const ChallengeLayerDock: React.FC<Props> = ({
     Object.fromEntries(LAYER_GROUPS.map((g) => [g.id, g.defaultOpen])),
   );
   const [layerQuery, setLayerQuery] = useState("");
+  const [activeStage1Id, setActiveStage1Id] = useState<string | null>(null);
+  const [stage1Expanded, setStage1Expanded] = useState(false);
   const [onlyActiveLayers, setOnlyActiveLayers] = useState(false);
   const [terrainExpanded, setTerrainExpanded] = useState(false);
   const [citizenShowAllLayers, setCitizenShowAllLayers] = useState(false);
@@ -459,7 +462,7 @@ export const ChallengeLayerDock: React.FC<Props> = ({
         labelEn: "Playbook: Arid Superblock & 15-Min City",
         keywords: "supermanzana arida solar barcelona sombra",
         run: () => {
-          onSelectPlaybook?.("BARCELONA_ARID_SUPERBLOCK");
+          onSelectPlaybook?.("BP_PARIS_BARCELONA_15MIN_SUPERZANA");
           onOpenScenarioTab?.();
         },
       },
@@ -594,6 +597,72 @@ export const ChallengeLayerDock: React.FC<Props> = ({
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {/* Stage 1 · 9 Strategic Pillars (Foster + Partners BCS 2050 Framework) */}
+        {viewMode !== "citizen" && (
+          <div className="hig-content-group rounded-2xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setStage1Expanded((v) => !v)}
+              aria-expanded={stage1Expanded}
+              className="flex w-full items-center justify-between px-3 py-2 text-left text-[11px] font-semibold text-[var(--hig-ink)] cursor-pointer hover:bg-[var(--hig-pill-bg)]/60 transition-colors"
+            >
+              <span className="truncate">
+                {isEn ? "Stage 1 · 9 Strategic Pillars" : "Etapa 1 · 9 Pilares Estratégicos"}
+              </span>
+              <span className="flex items-center gap-1.5 shrink-0">
+                <span className="rounded-full bg-[var(--hig-pill-bg)] px-1.5 py-0.5 text-[9.5px] font-mono-num text-[var(--hig-ink-3)]">
+                  9
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-[var(--hig-ink-3)] transition-transform ${stage1Expanded ? "rotate-180" : ""}`}
+                  aria-hidden="true"
+                />
+              </span>
+            </button>
+            {stage1Expanded && (
+              <div className="border-t border-[var(--hig-divider)] p-2.5 space-y-2">
+                <div className="flex flex-wrap gap-1">
+                  {STAGE1_PILLARS.map((p) => {
+                    const isSel = activeStage1Id === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        aria-pressed={isSel}
+                        onClick={() => {
+                          setActiveStage1Id(p.id);
+                          onSelectChallenge(p.challengeId);
+                          onSelectMetric(p.metric);
+                          onApplyLayerPreset?.(p.layers, isEn ? `${p.verbEn} · ${p.pillarEn}` : `${p.verbEs} · ${p.pillarEs}`);
+                        }}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                          isSel
+                            ? "bg-[var(--hig-accent)] text-white shadow-sm"
+                            : "bg-[var(--hig-pill-bg)] text-[var(--hig-ink-2)] hover:text-[var(--hig-ink)]"
+                        }`}
+                      >
+                        {p.section} {isEn ? p.pillarEn : p.pillarEs}
+                      </button>
+                    );
+                  })}
+                </div>
+                {activeStage1Id && (() => {
+                  const sel = STAGE1_PILLARS.find((x) => x.id === activeStage1Id);
+                  if (!sel) return null;
+                  return (
+                    <div className="rounded-xl bg-[var(--hig-pill-bg)]/70 px-2.5 py-1.5 text-[10px] leading-snug text-[var(--hig-ink-2)]">
+                      <span className="font-bold text-[var(--hig-accent)]">
+                        {isEn ? sel.verbEn : sel.verbEs} ({sel.dimension}):
+                      </span>{" "}
+                      {isEn ? sel.aspirationEn : sel.aspirationEs}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
           </div>
         )}
 

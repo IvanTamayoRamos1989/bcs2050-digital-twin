@@ -958,7 +958,7 @@ def twin_cases_upsert(req: DecisionCaseRequest, request: Request) -> dict[str, A
 @app.get("/api/twin/cases/backup")
 def twin_cases_backup(request: Request) -> dict[str, Any]:
     scope = resolve_access_scope(request)
-    if scope != "admin" and get_planner_api_tokens():
+    if scope != "admin":
         raise HTTPException(status_code=403, detail="Admin token required for full backup export.")
     return {"snapshot": CASE_STORE.export_snapshot()}
 
@@ -966,7 +966,7 @@ def twin_cases_backup(request: Request) -> dict[str, Any]:
 @app.post("/api/twin/cases/restore")
 def twin_cases_restore(req: RestoreCasesRequest, request: Request) -> dict[str, Any]:
     scope = resolve_access_scope(request)
-    if scope != "admin" and get_planner_api_tokens():
+    if scope != "admin":
         raise HTTPException(status_code=403, detail="Admin token required for restore.")
     restored = CASE_STORE.restore_snapshot(req.snapshot)
     return {"restored_count": restored}
@@ -1031,9 +1031,10 @@ if FRONTEND_DIST_DIR.exists():
             "Cache-Control": "no-store, no-cache, must-revalidate",
             "Pragma": "no-cache",
         }
-        candidate: Path = FRONTEND_DIST_DIR / full_path
-        if full_path and candidate.exists() and candidate.is_file():
+        dist_root = FRONTEND_DIST_DIR.resolve()
+        candidate: Path = (dist_root / full_path).resolve()
+        if full_path and candidate.is_relative_to(dist_root) and candidate.exists() and candidate.is_file():
             if candidate.name == "index.html":
                 return FileResponse(str(candidate), headers=no_store_headers)
             return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"), headers=no_store_headers)
+        return FileResponse(str(dist_root / "index.html"), headers=no_store_headers)

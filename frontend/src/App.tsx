@@ -1207,6 +1207,7 @@ export const App: React.FC = () => {
         setShortcutsOpen((v) => !v);
       } else if (e.key === "Escape") {
         setShortcutsOpen(false);
+        setCasesOpen(false);
         setPickIsochroneOriginMode(false);
       }
     };

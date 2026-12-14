@@ -203,7 +203,7 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
 
         # Tier-2 Planner RBAC for DXF/BIM/WNTR compute/data exports and moderation endpoints (fail-closed)
         requires_export_auth = any(path.startswith(p) for p in PROTECTED_TIER2_PATHS) and require_auth_for_exports()
-        requires_moderation_auth = (require_auth_for_exports() or bool(get_planner_api_tokens())) and (
+        requires_moderation_auth = (
             (path.startswith("/api/twin/participation/") and path.endswith("/moderate"))
             or (
                 path == "/api/twin/participation"

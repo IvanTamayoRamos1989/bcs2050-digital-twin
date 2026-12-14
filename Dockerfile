@@ -20,7 +20,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     BCS2050_GCS_DATA_TAR_URI=gs://bcs2050-gis-curated/digital_twin_artifacts/twin_data.tar.gz \
     BCS2050_3DTILES_URL=https://storage.googleapis.com/bcs2050-3dtiles-public/bcs_buildings_v11/tileset.json \
     GOOGLE_CLOUD_LOCATION=global \
-    BCS2050_CHAT_MODEL=gemini-4-hydrogen
+    BCS2050_CHAT_MODEL=gemini-2.5-flash
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libexpat1 libgomp1 \

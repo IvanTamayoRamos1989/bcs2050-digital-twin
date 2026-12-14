@@ -856,12 +856,10 @@ class SensorObservationCreateRequest(BaseModel):
 
 def _check_ingest_token(request: Request) -> None:
     tokens = get_sensor_ingest_tokens()
-    if not tokens and not require_auth_for_exports():
-        return
     if not tokens:
         raise HTTPException(
             status_code=401,
-            detail="Sensor ingest tokens required (set BCS2050_SENSOR_INGEST_TOKENS or disable strict export auth).",
+            detail="Sensor ingest tokens required (configure BCS2050_SENSOR_INGEST_TOKENS).",
         )
     auth_hdr = request.headers.get("authorization", "").strip()
     candidate = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""

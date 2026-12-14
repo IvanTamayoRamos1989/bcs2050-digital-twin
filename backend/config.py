@@ -41,7 +41,7 @@ def get_gemini_location() -> str:
 
 
 def get_chat_model() -> str:
-    return os.environ.get("BCS2050_CHAT_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
+    return os.environ.get("BCS2050_CHAT_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
 
 
 def use_firestore_cache() -> bool:

@@ -90,6 +90,16 @@ export const ParticipationPanel: React.FC<Props> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isPeriodClosed) return;
+    const cleanTitle = title.trim();
+    const cleanComment = comment.trim();
+    if (cleanTitle.length < 4 || cleanComment.length < 10) {
+      setSubmitError(
+        isEn
+          ? "Please enter a title (at least 4 characters) and a description (at least 10 characters)."
+          : "Ingresa un título (mínimo 4 caracteres) y una descripción (mínimo 10 caracteres).",
+      );
+      return;
+    }
     setSubmitting(true);
     setSubmitError(null);
     setSubmitNotice(null);
@@ -99,8 +109,8 @@ export const ParticipationPanel: React.FC<Props> = ({
         lat: coords.lat,
         category,
         pmdu_period: pmduPeriod,
-        title: title.trim(),
-        comment: comment.trim(),
+        title: cleanTitle,
+        comment: cleanComment,
         author_alias: authorAlias.trim() || undefined,
       });
       onPinSubmitted(res.pin);

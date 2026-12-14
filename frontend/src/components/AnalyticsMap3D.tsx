@@ -3094,9 +3094,10 @@ export const AnalyticsMap3D: React.FC<Props> = ({
           onClick={() => {
             const m = mapRef.current;
             if (!m) return;
-            setIsPitchFlat(false);
+            const nextFlat = !isPitchFlat;
+            setIsPitchFlat(nextFlat);
             if (m.isMoving()) m.stop();
-            m.easeTo({ pitch: !isPitchFlat ? 0 : 52, duration: 550 });
+            m.easeTo({ pitch: nextFlat ? 0 : 52, duration: 550 });
           }}
           aria-pressed={!isPitchFlat}
           aria-label={isEn ? "Toggle 2D / 3D camera tilt" : "Alternar inclinación 2D / 3D"}
@@ -3479,7 +3480,7 @@ export const AnalyticsMap3D: React.FC<Props> = ({
                 <ChevronUp className="h-3 w-3 opacity-70" aria-hidden="true" />
               </button>
               {toursMenuOpen && (
-                <div className="hig-glass-popover fixed bottom-[64px] left-1/2 -translate-x-1/2 z-50 w-56 rounded-2xl p-1.5 space-y-0.5">
+                <div className="hig-glass-popover absolute bottom-full mb-2 left-1/2 -translate-x-1/2 z-[120] w-56 rounded-2xl p-1.5 space-y-0.5">
                   <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--hig-ink-3)]">
                     {isEn ? "3D Aerial Fly-throughs" : "Recorridos Aéreos 3D"}
                   </p>

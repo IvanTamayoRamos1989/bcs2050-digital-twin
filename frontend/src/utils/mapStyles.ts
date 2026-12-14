@@ -109,10 +109,16 @@ export function buildMapStyle(
   } else {
     sources.lightBase = {
       type: "raster",
-      tiles: ["https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png"],
+      tiles: ["https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}"],
       tileSize: 256,
-      maxzoom: 19,
-      attribution: "© CARTO © OpenStreetMap contributors",
+      maxzoom: 16,
+      attribution: "© Esri, HERE, Garmin",
+    };
+    sources.lightRef = {
+      type: "raster",
+      tiles: ["https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}"],
+      tileSize: 256,
+      maxzoom: 16,
     };
     sources.darkBase = {
       type: "raster",

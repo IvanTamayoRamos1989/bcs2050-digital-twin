@@ -268,7 +268,7 @@ def ensure_spatial_data_ready() -> Path:
                     logger.info("Hydrating spatial datastore from %s ...", gcs_uri)
                     blob.download_to_filename(str(tmp_tar))
                     with tarfile.open(tmp_tar, "r:gz") as tf:
-                        tf.extractall(_HYDRATED_BASE_DIR)
+                        tf.extractall(_HYDRATED_BASE_DIR, filter="data")
                     tmp_tar.unlink(missing_ok=True)
 
                     if _is_valid_data_root(hydrated_data):

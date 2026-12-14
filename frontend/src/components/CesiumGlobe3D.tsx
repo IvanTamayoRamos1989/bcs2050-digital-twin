@@ -761,7 +761,7 @@ export const CesiumGlobe3D: React.FC<Props> = ({
         {!googleKey && (
           <span className="hidden lg:flex items-center gap-1 text-[10px] text-[var(--hig-amber)]">
             <KeyRound className="h-3 w-3" aria-hidden="true" />
-            VITE_GOOGLE_MAPS_API_KEY
+            Google 3D Tiles (keyless fallback)
           </span>
         )}
       </div>
