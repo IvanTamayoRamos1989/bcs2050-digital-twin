@@ -44,6 +44,14 @@ def get_chat_model() -> str:
     return os.environ.get("BCS2050_CHAT_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
 
 
+def get_pro_chat_model() -> str:
+    return os.environ.get("BCS2050_PRO_CHAT_MODEL", "gemini-2.5-pro").strip() or "gemini-2.5-pro"
+
+
+def is_chat_model_explicit() -> bool:
+    return bool(os.environ.get("BCS2050_CHAT_MODEL", "").strip())
+
+
 def use_firestore_cache() -> bool:
     return os.environ.get("BCS2050_USE_FIRESTORE", "false").strip().lower() in {"1", "true", "yes"}
 

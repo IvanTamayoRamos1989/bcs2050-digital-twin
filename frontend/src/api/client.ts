@@ -262,6 +262,9 @@ export const TwinAPI = {
           callbacks.onStatus?.(evt.step || "working", evt.label, evt.eta_seconds);
         } else if (evt.type === "layer_action") {
           callbacks.onLayerAction?.(evt.map_action || null);
+        } else if (evt.type === "reset") {
+          accText = "";
+          callbacks.onDelta?.("", "");
         } else if (evt.type === "delta" && typeof evt.text === "string") {
           accText += evt.text;
           callbacks.onDelta?.(evt.text, accText);

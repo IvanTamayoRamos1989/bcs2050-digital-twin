@@ -254,3 +254,45 @@ def test_aino_prompt_to_map_spatial_actions(monkeypatch: pytest.MonkeyPatch) -> 
     assert ma_i["active_metric"] == "infill_homes_potential"
     assert ma_i["matched_count"] <= 30
     assert abs(ma_i["fly_to"]["lat"] - 24.1426) < 0.35
+
+
+def test_orchestrator_routes_complex_to_pro_and_falls_back_to_flash(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BCS2050_CHAT_MODEL", raising=False)
+    monkeypatch.delenv("BCS2050_PRO_CHAT_MODEL", raising=False)
+    monkeypatch.setenv("BCS2050_USE_BIGQUERY", "false")
+    monkeypatch.setenv("BCS2050_USE_VERTEX_STRATEGIST", "true")
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+
+    attempted_models: list[str] = []
+
+    class _FakeModels:
+        def generate_content(self, *, model: str, contents: str, config: object):  # type: ignore[no-untyped-def]
+            attempted_models.append(model)
+            if model == "gemini-2.5-pro":
+                raise RuntimeError("Simulated Pro quota limit")
+            return type("Resp", (), {"text": "Orquestación completada con datos CONAGUA y PMDU."})()
+
+    class _FakeClient:
+        def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
+            self.models = _FakeModels()
+
+    import google.genai  # type: ignore[import-untyped]
+
+    monkeypatch.setattr(google.genai, "Client", _FakeClient)
+
+    with (
+        patch.object(ai_strategist, "retrieve_bigquery_rag_chunks", return_value=[]),
+        patch.object(ai_strategist, "retrieve_implan_loscabos_context", return_value={"connected": False}),
+    ):
+        res = ai_strategist.answer_strategist_chat_grounded(
+            query="Compara los escenarios de recarga de acuíferos e infill estratégico bajo el PMDU y POER en La Paz",
+            scope_id="03003",
+            scenario_name="COMPACT_SUSTAINABLE_2050",
+            language="es",
+        )
+
+    assert attempted_models == ["gemini-2.5-pro", "gemini-2.5-flash"]
+    assert res["engine_mode"] == "vertex_gemini_grounded"
+    assert res["model_used"] == "gemini-2.5-flash@global"
+    assert "orchestrator.tier_deep" in res["tools_used"]
+    assert "vertex_ai.gemini-2.5-flash" in res["tools_used"]

@@ -11,7 +11,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from backend.config import get_chat_model, get_gemini_location, use_bigquery, use_vertex_strategist
+from backend.config import (
+    get_chat_model,
+    get_gemini_location,
+    get_pro_chat_model,
+    is_chat_model_explicit,
+    use_bigquery,
+    use_vertex_strategist,
+)
 from backend.domain_calculators import calculate_water_demand_synthetic
 from backend.evidence_contract import (
     ANALYSIS_REGISTRY,
@@ -1568,6 +1575,69 @@ def _build_synthetic_water_response(
     }
 
 
+_DEEP_ORCHESTRATION_RE = re.compile(
+    r"\b(compar\w*|trade[- ]?off|escenario\w*|scenario\w*|counterfactual|contraste\w*|"
+    r"normativ\w*|poer|pmdu|dictamen|pre[- ]?dictamen|infill|desal\w*|acu[ií]fero\w*|"
+    r"aquifer\w*|sostenib\w*|estrateg\w*|strateg\w*|presupuest\w*|capex|"
+    r"stage\s*1|etapa\s*1|pilar\w*|pillar\w*|vvuq|sfincs|wntr|r5py)\b",
+    re.IGNORECASE,
+)
+
+
+def _select_orchestrator_plan(
+    *,
+    query: str,
+    prep: dict[str, Any],
+    scenario_name: str,
+    selected_feature_context: dict[str, Any] | None,
+) -> tuple[str, list[tuple[str, str, int]]]:
+    """Route queries between fast (Flash) and deep (Pro) Gemini tiers with ordered fallback."""
+    flash_model = get_chat_model()
+    pro_model = get_pro_chat_model()
+    q_stripped = (query or "").strip()
+    is_deep = (
+        len(q_stripped) >= 95
+        or len(q_stripped.split()) >= 14
+        or bool(_DEEP_ORCHESTRATION_RE.search(q_stripped))
+        or bool(selected_feature_context)
+        or len(prep.get("rag_chunks") or []) >= 2
+        or (scenario_name or "").strip().upper() not in {"", "BAU_TENDENCIAL"}
+    )
+    tier = "deep" if is_deep else "fast"
+    raw_chain: list[tuple[str, str, int]] = []
+    if is_chat_model_explicit():
+        raw_chain.append((flash_model, "MEDIUM" if is_deep else "LOW", 8192 if is_deep else 4096))
+    if is_deep:
+        raw_chain.extend([(pro_model, "MEDIUM", 8192), (flash_model, "LOW", 4096)])
+    else:
+        raw_chain.extend([(flash_model, "LOW", 4096), (pro_model, "MEDIUM", 8192)])
+
+    seen: set[str] = set()
+    chain: list[tuple[str, str, int]] = []
+    for item in raw_chain:
+        if item[0] and item[0] not in seen:
+            seen.add(item[0])
+            chain.append(item)
+    return tier, chain
+
+
+def _build_genai_config(
+    genai_types: Any,
+    *,
+    lang: str,
+    thinking_level: str,
+    max_output_tokens: int,
+) -> Any:
+    gen_cfg_kwargs: dict[str, Any] = {
+        "system_instruction": _build_system_instruction(lang),
+        "temperature": 0.15,
+        "max_output_tokens": max_output_tokens,
+    }
+    if hasattr(genai_types, "ThinkingConfig"):
+        gen_cfg_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_level=thinking_level)
+    return genai_types.GenerateContentConfig(**gen_cfg_kwargs)
+
+
 def answer_strategist_chat_grounded(
     *,
     query: str,
@@ -1610,36 +1680,43 @@ def answer_strategist_chat_grounded(
             from google import genai
             from google.genai import types as genai_types
 
-            chat_model = get_chat_model()
             gemini_location = get_gemini_location()
+            tier, model_chain = _select_orchestrator_plan(
+                query=query,
+                prep=prep,
+                scenario_name=scenario_name,
+                selected_feature_context=selected_feature_context,
+            )
             prompt = (
                 f"USER QUESTION ({lang.upper()}): {query}\n\n"
                 f"TERRITORIAL CONTEXT JSON:\n{json.dumps(prep['context_payload'], ensure_ascii=False, default=str)}"
             )
-            gen_cfg_kwargs: dict[str, Any] = {
-                "system_instruction": _build_system_instruction(lang),
-                "temperature": 0.15,
-                "max_output_tokens": 4096,
-            }
-            if hasattr(genai_types, "ThinkingConfig"):
-                gen_cfg_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_level="LOW")
-
             client = genai.Client(vertexai=True, project=PROJECT_ID, location=gemini_location)
-            resp = client.models.generate_content(
-                model=chat_model,
-                contents=prompt,
-                config=genai_types.GenerateContentConfig(**gen_cfg_kwargs),
-            )
-            generated_text = _extract_gemini_text(resp)
-            if generated_text:
-                answer_markdown = generated_text
-                engine_mode = "vertex_gemini_grounded"
-                model_used = f"{chat_model}@{gemini_location}"
-                tools_used.append(f"vertex_ai.{chat_model}")
-            else:
-                candidates = getattr(resp, "candidates", None) or []
-                finish_reason = getattr(candidates[0], "finish_reason", None) if candidates else None
-                logger.warning("Vertex AI Gemini returned empty text (finish_reason=%s)", finish_reason)
+            for chat_model, thinking_level, max_tokens in model_chain:
+                try:
+                    resp = client.models.generate_content(
+                        model=chat_model,
+                        contents=prompt,
+                        config=_build_genai_config(
+                            genai_types,
+                            lang=lang,
+                            thinking_level=thinking_level,
+                            max_output_tokens=max_tokens,
+                        ),
+                    )
+                    generated_text = _extract_gemini_text(resp)
+                    if generated_text:
+                        answer_markdown = generated_text
+                        engine_mode = "vertex_gemini_grounded"
+                        model_used = f"{chat_model}@{gemini_location}"
+                        tools_used.append(f"orchestrator.tier_{tier}")
+                        tools_used.append(f"vertex_ai.{chat_model}")
+                        break
+                    candidates = getattr(resp, "candidates", None) or []
+                    finish_reason = getattr(candidates[0], "finish_reason", None) if candidates else None
+                    logger.warning("Vertex AI %s returned empty text (finish_reason=%s)", chat_model, finish_reason)
+                except Exception as model_exc:
+                    logger.warning("Vertex AI %s failed, trying next orchestrated model: %s", chat_model, model_exc)
         except Exception as exc:
             logger.warning("Vertex AI Gemini generation failed, using deterministic fallback: %s", exc)
             engine_mode = "deterministic_fallback"
@@ -1804,51 +1881,63 @@ def stream_strategist_chat_grounded(
             from google import genai
             from google.genai import types as genai_types
 
-            chat_model = get_chat_model()
             gemini_location = get_gemini_location()
-            yield json.dumps(
-                {
-                    "type": "status",
-                    "step": "llm",
-                    "label": (
-                        f"Streaming synthesis ({chat_model})…"
-                        if lang == "en"
-                        else f"Generando síntesis en vivo ({chat_model})…"
-                    ),
-                },
-                ensure_ascii=False,
-            ) + "\n"
-
+            tier, model_chain = _select_orchestrator_plan(
+                query=query,
+                prep=prep,
+                scenario_name=scenario_name,
+                selected_feature_context=selected_feature_context,
+            )
             prompt = (
                 f"USER QUESTION ({lang.upper()}): {query}\n\n"
                 f"TERRITORIAL CONTEXT JSON:\n{json.dumps(prep['context_payload'], ensure_ascii=False, default=str)}"
             )
-            gen_cfg_kwargs: dict[str, Any] = {
-                "system_instruction": _build_system_instruction(lang),
-                "temperature": 0.15,
-                "max_output_tokens": 4096,
-            }
-            if hasattr(genai_types, "ThinkingConfig"):
-                gen_cfg_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_level="LOW")
-
             client = genai.Client(vertexai=True, project=PROJECT_ID, location=gemini_location)
-            stream_it = client.models.generate_content_stream(
-                model=chat_model,
-                contents=prompt,
-                config=genai_types.GenerateContentConfig(**gen_cfg_kwargs),
-            )
-            for chunk in stream_it:
-                delta = _extract_gemini_stream_delta(chunk)
-                if delta:
-                    accumulated.append(delta)
-                    yield json.dumps({"type": "delta", "text": delta}, ensure_ascii=False) + "\n"
-            if accumulated:
-                engine_mode = "vertex_gemini_grounded"
-                model_used = f"{chat_model}@{gemini_location}"
-                tools_used.append(f"vertex_ai.{chat_model}")
+            for chat_model, thinking_level, max_tokens in model_chain:
+                yield json.dumps(
+                    {
+                        "type": "status",
+                        "step": "llm",
+                        "label": (
+                            f"Orchestrating {tier} synthesis ({chat_model})…"
+                            if lang == "en"
+                            else f"Orquestando síntesis ({tier} · {chat_model})…"
+                        ),
+                    },
+                    ensure_ascii=False,
+                ) + "\n"
+                try:
+                    stream_it = client.models.generate_content_stream(
+                        model=chat_model,
+                        contents=prompt,
+                        config=_build_genai_config(
+                            genai_types,
+                            lang=lang,
+                            thinking_level=thinking_level,
+                            max_output_tokens=max_tokens,
+                        ),
+                    )
+                    for chunk in stream_it:
+                        delta = _extract_gemini_stream_delta(chunk)
+                        if delta:
+                            accumulated.append(delta)
+                            yield json.dumps({"type": "delta", "text": delta}, ensure_ascii=False) + "\n"
+                    if accumulated:
+                        engine_mode = "vertex_gemini_grounded"
+                        model_used = f"{chat_model}@{gemini_location}"
+                        tools_used.append(f"orchestrator.tier_{tier}")
+                        tools_used.append(f"vertex_ai.{chat_model}")
+                        break
+                except Exception as model_exc:
+                    logger.warning("Vertex AI streaming %s failed, falling back: %s", chat_model, model_exc)
+                    if accumulated:
+                        accumulated = []
+                        yield json.dumps({"type": "reset"}, ensure_ascii=False) + "\n"
         except Exception as exc:
             logger.warning("Vertex AI streaming failed cleanly, falling back to deterministic chunks: %s", exc)
-            accumulated = []
+            if accumulated:
+                accumulated = []
+                yield json.dumps({"type": "reset"}, ensure_ascii=False) + "\n"
 
     if not accumulated:
         fallback_text = prep["fallback_md"]
